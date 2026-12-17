@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  CalendarRange,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useFinanceStore } from '@/store/useFinanceStore';
 import {
@@ -67,10 +69,33 @@ export function TransactionsPage() {
   const undoLastImport = useFinanceStore((s) => s.undoLastImport);
 
   const [search, setSearch] = useState('');
-  const [monthFilter, setMonthFilter] = useState(searchParams.get('month') ?? 'all');
+  const [monthFilter, setMonthFilter] = useState(
+    searchParams.get('startDate') && searchParams.get('endDate')
+      ? 'all'
+      : (searchParams.get('month') ?? 'all'),
+  );
+  const [dateRange, setDateRange] = useState<{
+    startDate: string;
+    endDate: string;
+    label: string;
+  } | null>(() => {
+    const startDate = searchParams.get('startDate');
+    const endDate = searchParams.get('endDate');
+    if (startDate && endDate) {
+      return {
+        startDate,
+        endDate,
+        label: searchParams.get('rangeLabel') ?? `${startDate} to ${endDate}`,
+      };
+    }
+    return null;
+  });
   const [accountFilter, setAccountFilter] = useState(searchParams.get('account') ?? 'all');
   const [categoryFilter, setCategoryFilter] = useState(searchParams.get('category') ?? 'all');
-  const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>(() => {
+    const t = searchParams.get('type');
+    return t === 'debit' || t === 'credit' || t === 'transfer' ? t : 'all';
+  });
   const [reviewFilter, setReviewFilter] = useState<'all' | 'needs_review' | 'pending'>(
     (searchParams.get('status') as 'all' | 'needs_review' | 'pending') ?? 'all',
   );
@@ -90,11 +115,47 @@ export function TransactionsPage() {
 
   useEffect(() => {
     const m = searchParams.get('month');
+    const startDate = searchParams.get('startDate');
+    const endDate = searchParams.get('endDate');
+    const rangeLabel = searchParams.get('rangeLabel');
+    const a = searchParams.get('account');
     const c = searchParams.get('category');
+    const t = searchParams.get('type');
     const st = searchParams.get('status');
-    if (m) setMonthFilter(m);
-    if (c) setCategoryFilter(c);
-    if (st === 'needs_review' || st === 'pending') setReviewFilter(st);
+
+    let changed = false;
+    if (startDate && endDate) {
+      setDateRange({
+        startDate,
+        endDate,
+        label: rangeLabel ?? `${startDate} to ${endDate}`,
+      });
+      setMonthFilter('all');
+      changed = true;
+    } else if (m) {
+      setMonthFilter(m);
+      setDateRange(null);
+      changed = true;
+    }
+    if (a) {
+      setAccountFilter(a);
+      changed = true;
+    }
+    if (c) {
+      setCategoryFilter(c);
+      changed = true;
+    }
+    if (t === 'debit' || t === 'credit' || t === 'transfer') {
+      setTypeFilter(t);
+      changed = true;
+    }
+    if (st === 'needs_review' || st === 'pending') {
+      setReviewFilter(st);
+      changed = true;
+    }
+    if (changed) {
+      setPage(1);
+    }
   }, [searchParams]);
 
   const accountMap = useMemo(
@@ -108,8 +169,9 @@ export function TransactionsPage() {
 
   const availableMonths = useMemo(() => {
     const set = new Set(transactions.map((t) => t.date.slice(0, 7)));
+    if (monthFilter !== 'all') set.add(monthFilter);
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [transactions]);
+  }, [transactions, monthFilter]);
 
   const needsReviewCount = useMemo(
     () => transactions.filter((t) => !t.reviewed).length,
@@ -120,7 +182,11 @@ export function TransactionsPage() {
     const q = search.trim().toLowerCase();
     return transactions
       .filter((t) => {
-        if (monthFilter !== 'all' && !t.date.startsWith(monthFilter)) return false;
+        if (dateRange) {
+          if (t.date < dateRange.startDate || t.date > dateRange.endDate) return false;
+        } else if (monthFilter !== 'all' && !t.date.startsWith(monthFilter)) {
+          return false;
+        }
         if (accountFilter !== 'all' && t.accountId !== accountFilter) return false;
         if (categoryFilter !== 'all' && t.categoryId !== categoryFilter) return false;
         if (typeFilter !== 'all') {
@@ -153,6 +219,7 @@ export function TransactionsPage() {
   }, [
     transactions,
     categoryMap,
+    dateRange,
     monthFilter,
     accountFilter,
     categoryFilter,
@@ -204,12 +271,23 @@ export function TransactionsPage() {
   const clearFilters = () => {
     setSearch('');
     setMonthFilter('all');
+    setDateRange(null);
     setAccountFilter('all');
     setCategoryFilter('all');
     setTypeFilter('all');
     setReviewFilter('all');
     setPage(1);
     setSearchParams({});
+  };
+
+  const clearDateRange = () => {
+    setDateRange(null);
+    setPage(1);
+    const next = new URLSearchParams(searchParams);
+    next.delete('startDate');
+    next.delete('endDate');
+    next.delete('rangeLabel');
+    setSearchParams(next);
   };
 
   return (
@@ -301,6 +379,7 @@ export function TransactionsPage() {
             value={monthFilter}
             onChange={(e) => {
               setMonthFilter(e.target.value);
+              setDateRange(null);
               setPage(1);
             }}
           >
@@ -370,16 +449,33 @@ export function TransactionsPage() {
         </div>
 
         {(search ||
+          Boolean(dateRange) ||
           monthFilter !== 'all' ||
           accountFilter !== 'all' ||
           categoryFilter !== 'all' ||
           typeFilter !== 'all' ||
           reviewFilter !== 'all') && (
-          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800">
-            <span className="flex items-center gap-1.5">
-              <Filter className="h-3.5 w-3.5" />
-              Showing {filtered.length} of {transactions.length} transactions
-            </span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="flex items-center gap-1.5">
+                <Filter className="h-3.5 w-3.5" />
+                Showing {filtered.length} of {transactions.length} transactions
+              </span>
+              {dateRange && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300">
+                  <CalendarRange className="h-3 w-3" />
+                  {dateRange.label} ({dateRange.startDate} – {dateRange.endDate})
+                  <button
+                    type="button"
+                    onClick={clearDateRange}
+                    aria-label="Clear date range filter"
+                    className="rounded-full p-0.5 hover:bg-blue-100 dark:hover:bg-blue-900 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={clearFilters}

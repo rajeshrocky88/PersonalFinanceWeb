@@ -685,6 +685,30 @@ export function computeTimeframeReport(
   };
 }
 
+export function buildReportTransactionsUrl(params: {
+  timeframe: ReportTimeframe;
+  anchorMonth: string;
+  startDate: string;
+  endDate: string;
+  rangeLabel: string;
+  type: 'credit' | 'debit';
+  accountFilter: string;
+}): string {
+  const query = new URLSearchParams();
+  query.set('type', params.type);
+  if (params.timeframe === 'monthly') {
+    query.set('month', params.anchorMonth);
+  } else {
+    query.set('startDate', params.startDate);
+    query.set('endDate', params.endDate);
+    query.set('rangeLabel', params.rangeLabel);
+  }
+  if (params.accountFilter !== 'all') {
+    query.set('account', params.accountFilter);
+  }
+  return `/transactions?${query.toString()}`;
+}
+
 export function advanceRecurringDate(
   dateStr: string,
   frequency: RecurringFrequency,

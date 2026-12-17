@@ -1,6 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { addMonths, addQuarters, addYears, format, parseISO, subMonths, subQuarters, subYears } from 'date-fns';
 import {
+  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -24,7 +26,7 @@ import {
 import { toast } from 'sonner';
 import { useFinanceStore } from '@/store/useFinanceStore';
 import { financeDatabaseSchema } from '@/types/finance';
-import { computeTimeframeReport, ReportTimeframe } from '@/utils/calculations';
+import { buildReportTransactionsUrl, computeTimeframeReport, ReportTimeframe } from '@/utils/calculations';
 import {
   exportDatabaseToJson,
   exportTransactionsToCsv,
@@ -38,6 +40,7 @@ import { Money } from '@/components/ui/Money';
 import { CsvImportModal } from '@/components/reports/CsvImportModal';
 
 export function ReportsPage() {
+  const navigate = useNavigate();
   const data = useFinanceStore((s) => s.data);
   const selectedMonth = useFinanceStore((s) => s.selectedMonth);
   const privacyMode = useFinanceStore((s) => s.privacyMode);
@@ -206,18 +209,63 @@ export function ReportsPage() {
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="min-w-0 p-4">
-          <div className="text-xs text-slate-500">Total Income</div>
+        <button
+          type="button"
+          onClick={() =>
+            navigate(
+              buildReportTransactionsUrl({
+                timeframe,
+                anchorMonth,
+                startDate: report.startDate,
+                endDate: report.endDate,
+                rangeLabel: report.rangeLabel,
+                type: 'credit',
+                accountFilter,
+              }),
+            )
+          }
+          className="group min-w-0 w-full rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-xs transition hover:border-emerald-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-emerald-700 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Total Income</span>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-emerald-600 dark:group-hover:text-emerald-400" />
+          </div>
           <div className="mt-1 truncate font-display text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400">
             <Money amount={report.totalIncome} />
           </div>
-        </Card>
-        <Card className="min-w-0 p-4">
-          <div className="text-xs text-slate-500">Total Spending</div>
+          <div className="mt-1 text-[11px] text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+            View credit transactions
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            navigate(
+              buildReportTransactionsUrl({
+                timeframe,
+                anchorMonth,
+                startDate: report.startDate,
+                endDate: report.endDate,
+                rangeLabel: report.rangeLabel,
+                type: 'debit',
+                accountFilter,
+              }),
+            )
+          }
+          className="group min-w-0 w-full rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-xs transition hover:border-slate-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-600 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Total Spending</span>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-slate-700 dark:group-hover:text-slate-200" />
+          </div>
           <div className="mt-1 truncate font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
             <Money amount={report.totalSpending} />
           </div>
-        </Card>
+          <div className="mt-1 text-[11px] text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-300">
+            View debit transactions
+          </div>
+        </button>
         <Card className="min-w-0 p-4">
           <div className="text-xs text-slate-500">Net Cash Flow</div>
           <div

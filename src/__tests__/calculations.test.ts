@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildReportTransactionsUrl,
   computeAccountBalanceDelta,
   computeCategoryNetSpent,
   computeMoMComparison,
@@ -69,5 +70,45 @@ describe('calculations', () => {
 
     const y2026 = computeTimeframeReport(db, 'yearly', '2026-12');
     expect(y2026.series).toHaveLength(12);
+  });
+
+  it('builds drilldown transaction URLs for monthly, quarterly, half-yearly, and yearly reports', () => {
+    expect(
+      buildReportTransactionsUrl({
+        timeframe: 'monthly',
+        anchorMonth: '2026-12',
+        startDate: '2026-12-01',
+        endDate: '2026-12-31',
+        rangeLabel: 'December 2026',
+        type: 'credit',
+        accountFilter: 'all',
+      }),
+    ).toBe('/transactions?type=credit&month=2026-12');
+
+    expect(
+      buildReportTransactionsUrl({
+        timeframe: 'quarterly',
+        anchorMonth: '2026-12',
+        startDate: '2026-10-01',
+        endDate: '2026-12-31',
+        rangeLabel: 'Q4 2026',
+        type: 'debit',
+        accountFilter: 'all',
+      }),
+    ).toBe('/transactions?type=debit&startDate=2026-10-01&endDate=2026-12-31&rangeLabel=Q4+2026');
+
+    expect(
+      buildReportTransactionsUrl({
+        timeframe: 'yearly',
+        anchorMonth: '2026-12',
+        startDate: '2026-01-01',
+        endDate: '2026-12-31',
+        rangeLabel: '2026',
+        type: 'credit',
+        accountFilter: 'acc-123',
+      }),
+    ).toBe(
+      '/transactions?type=credit&startDate=2026-01-01&endDate=2026-12-31&rangeLabel=2026&account=acc-123',
+    );
   });
 });
