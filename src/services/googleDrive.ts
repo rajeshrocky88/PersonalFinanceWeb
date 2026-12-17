@@ -187,7 +187,7 @@ export class DriveNotFoundError extends Error {
 
 export class DriveScopeError extends Error {
   constructor(
-    message = 'Google Drive access was not granted. Click "Sign in with Google" again and check the box to allow LedgerDrive to access its Google Drive file.',
+    message = 'Google Drive access was not granted. Click "Sign in with Google" again and check the box to allow Personal Finance to access its Google Drive file.',
   ) {
     super(message);
     this.name = 'DriveScopeError';

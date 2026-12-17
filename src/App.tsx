@@ -47,7 +47,7 @@ export function App() {
   if (!initialized) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="text-sm font-medium text-slate-500">Loading LedgerDrive...</div>
+        <div className="text-sm font-medium text-slate-500">Loading Personal Finance...</div>
       </div>
     );
   }

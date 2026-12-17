@@ -38,7 +38,7 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
   const privacyMode = useFinanceStore((s) => s.privacyMode);
   const togglePrivacyMode = useFinanceStore((s) => s.togglePrivacyMode);
 
-  const pageTitle = ROUTE_TITLES[pathname] ?? 'LedgerDrive';
+  const pageTitle = ROUTE_TITLES[pathname] ?? 'Personal Finance';
 
   const renderSyncIndicator = () => {
     if (syncStatus === 'syncing') {

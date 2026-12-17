@@ -32,6 +32,11 @@ export function Sidebar() {
   const syncMeta = useFinanceStore((s) => s.syncMeta);
   const disconnectGoogleDrive = useFinanceStore((s) => s.disconnectGoogleDrive);
   const hasActiveSession = isTokenValid(accessToken, tokenExpiresAt);
+  const accountDisplayName =
+    syncMeta.userName?.trim() ||
+    (syncMeta.userEmail ? syncMeta.userEmail.split('@')[0] : null) ||
+    'Personal Finance';
+  const avatarInitial = accountDisplayName[0]?.toUpperCase() || 'P';
   const needsReviewCount = useFinanceStore(
     (s) => s.data.transactions.filter((t) => !t.isDeleted && !t.reviewed).length,
   );
@@ -45,15 +50,27 @@ export function Sidebar() {
     >
       <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-slate-800">
         <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-sm font-bold text-white shadow-xs">
-            L
-          </div>
+          {syncMeta.userPicture ? (
+            <img
+              src={syncMeta.userPicture}
+              alt={accountDisplayName}
+              referrerPolicy="no-referrer"
+              className="h-8 w-8 shrink-0 rounded-xl object-cover shadow-xs"
+            />
+          ) : (
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-sm font-bold text-white shadow-xs">
+              {avatarInitial}
+            </div>
+          )}
           {!collapsed && (
-            <div className="truncate">
-              <div className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                LedgerDrive
+            <div className="min-w-0 truncate">
+              <div
+                title={accountDisplayName}
+                className="truncate font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100"
+              >
+                {accountDisplayName}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                 Personal Finance
               </div>
             </div>

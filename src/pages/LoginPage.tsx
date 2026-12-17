@@ -92,12 +92,12 @@ export function LoginPage() {
         <div className="space-y-6 lg:col-span-6">
           <div className="inline-flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 font-display text-xl font-bold text-white shadow-sm">
-              L
+              P
             </div>
             <div>
-              <div className="font-display text-xl font-bold tracking-tight">LedgerDrive</div>
+              <div className="font-display text-xl font-bold tracking-tight">Personal Finance</div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Personal Finance Tracker
+                Finance Tracker
               </div>
             </div>
           </div>
@@ -116,7 +116,7 @@ export function LoginPage() {
               {
                 icon: ShieldCheck,
                 title: 'Private by Design',
-                desc: 'Only accesses the dedicated LedgerDrive file it creates in your Google Drive.',
+                desc: 'Only accesses the dedicated data file it creates in your Google Drive.',
               },
               {
                 icon: Smartphone,
@@ -155,7 +155,7 @@ export function LoginPage() {
             <div className="space-y-5">
               <div>
                 <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Welcome to LedgerDrive
+                  Welcome to Personal Finance
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Sign in with your Google account to access your personal finance workspace.
