@@ -38,4 +38,12 @@ kubectl --context kind-ledgerdrive -n ledgerdrive set image deployment/ledgerdri
 echo "Waiting for rollout..."
 kubectl --context kind-ledgerdrive -n ledgerdrive rollout status deployment/ledgerdrive --timeout=120s
 
+echo "Cleaning up older local images..."
+while IFS= read -r old_img; do
+  if [ -n "$old_img" ] && [ "$old_img" != "$IMAGE_TAG" ]; then
+    docker rmi "$old_img" >/dev/null 2>&1 || true
+  fi
+done < <(docker images --format '{{.Repository}}:{{.Tag}}' 'ghcr.io/rajeshrocky88/personalfinanceweb' | grep ':local-' || true)
+docker exec ledgerdrive-control-plane crictl rmi --prune >/dev/null 2>&1 || true
+
 echo "Deployed! Access LedgerDrive at http://localhost:8080"
