@@ -49,7 +49,7 @@ jobs:
     needs: ci
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - name: Checkout repository
@@ -91,3 +91,25 @@ jobs:
             VITE_GOOGLE_CLIENT_ID=${{ secrets.VITE_GOOGLE_CLIENT_ID }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Update Kustomize image tag for Argo CD
+        if: github.event_name != 'pull_request'
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          NEW_TAG="$(printf '%s\n' "$META_TAGS" | tr ',' '\n' | grep ':sha-' | head -n 1 | awk -F: '{print $NF}')"
+          if [ -z "$NEW_TAG" ]; then
+            echo "Could not determine sha tag from metadata output"
+            exit 1
+          fi
+          sed -i "s/^    newTag: .*/    newTag: ${NEW_TAG}/" k8s/kustomization.yaml
+          if git diff --quiet k8s/kustomization.yaml; then
+            echo "k8s/kustomization.yaml already at ${NEW_TAG}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add k8s/kustomization.yaml
+          git commit -m "chore(cd): deploy ${NEW_TAG} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main

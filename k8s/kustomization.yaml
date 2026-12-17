@@ -4,3 +4,6 @@ resources:
   - namespace.yaml
   - deployment.yaml
   - service.yaml
+images:
+  - name: ghcr.io/rajeshrocky88/personalfinanceweb
+    newTag: latest
