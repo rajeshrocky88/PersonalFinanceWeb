@@ -1,0 +1,213 @@
+import { z } from 'zod';
+
+export const ACCOUNT_TYPES = [
+  'checking',
+  'savings',
+  'credit_card',
+  'cash',
+  'investment',
+  'loan',
+] as const;
+
+export type AccountType = (typeof ACCOUNT_TYPES)[number];
+
+export const BUDGET_GROUPS = ['fixed', 'flexible', 'non_monthly'] as const;
+export type BudgetGroup = (typeof BUDGET_GROUPS)[number];
+
+export const CATEGORY_TYPES = ['expense', 'income', 'transfer'] as const;
+export type CategoryType = (typeof CATEGORY_TYPES)[number];
+
+export const TRANSACTION_TYPES = ['debit', 'credit', 'transfer'] as const;
+export type TransactionType = (typeof TRANSACTION_TYPES)[number];
+
+export const FLOW_DIRECTIONS = ['debit', 'credit'] as const;
+export type FlowDirection = (typeof FLOW_DIRECTIONS)[number];
+
+export const RECURRING_FREQUENCIES = [
+  'weekly',
+  'biweekly',
+  'monthly',
+  'quarterly',
+  'yearly',
+] as const;
+export type RecurringFrequency = (typeof RECURRING_FREQUENCIES)[number];
+
+export const SUPPORTED_CURRENCIES = [
+  { code: 'USD', symbol: '$', name: 'US Dollar' },
+  { code: 'EUR', symbol: '€', name: 'Euro' },
+  { code: 'GBP', symbol: '£', name: 'British Pound' },
+  { code: 'INR', symbol: '₹', name: 'Indian Rupee' },
+  { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar' },
+  { code: 'AUD', symbol: 'A$', name: 'Australian Dollar' },
+] as const;
+
+export const financeMetadataSchema = z.object({
+  schemaVersion: z.string().default('1.0.0'),
+  lastUpdatedAt: z.string(),
+  lastModifiedBy: z.enum(['web', 'mobile']).default('web'),
+  currency: z.string().default('USD'),
+});
+
+export type FinanceMetadata = z.infer<typeof financeMetadataSchema>;
+
+export const accountSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1, 'Account name is required'),
+  type: z.enum(ACCOUNT_TYPES),
+  balance: z.number(),
+  institution: z.string().default(''),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type Account = z.infer<typeof accountSchema>;
+
+export const categorySchema = z.object({
+  id: z.string(),
+  name: z.string().min(1, 'Category name is required'),
+  budgetGroup: z.enum(BUDGET_GROUPS).default('flexible'),
+  type: z.enum(CATEGORY_TYPES).default('expense'),
+  color: z.string().default('#64748B'),
+  icon: z.string().default('tag'),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type Category = z.infer<typeof categorySchema>;
+
+export const budgetSchema = z.object({
+  id: z.string(),
+  categoryId: z.string(),
+  month: z.string().regex(/^\d{4}-\d{2}$/, 'Month must be YYYY-MM'),
+  limit: z.number().min(0),
+  createdAt: z.string().optional().default(() => new Date().toISOString()),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type Budget = z.infer<typeof budgetSchema>;
+
+export const transactionSchema = z.object({
+  id: z.string(),
+  externalId: z.string().nullable().default(null),
+  accountId: z.string(),
+  categoryId: z.string(),
+  type: z.enum(TRANSACTION_TYPES),
+  amount: z.number().nonnegative(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
+  merchant: z.string().min(1, 'Merchant is required'),
+  originalStatement: z.string().default(''),
+  notes: z.string().default(''),
+  tags: z.array(z.string()).default([]),
+  owner: z.string().default('Personal'),
+  pending: z.boolean().default(false),
+  reviewed: z.boolean().default(false),
+  reviewedAt: z.string().nullable().default(null),
+  reviewedBy: z.string().nullable().default(null),
+  transferDirection: z.enum(FLOW_DIRECTIONS).nullable().optional(),
+  transferGroupId: z.string().nullable().optional(),
+  importBatchId: z.string().nullable().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type Transaction = z.infer<typeof transactionSchema>;
+
+export const recurringRuleSchema = z.object({
+  id: z.string(),
+  merchant: z.string().min(1),
+  amount: z.number().positive(),
+  type: z.enum(TRANSACTION_TYPES),
+  transferDirection: z.enum(FLOW_DIRECTIONS).nullable().optional(),
+  accountId: z.string(),
+  categoryId: z.string(),
+  frequency: z.enum(RECURRING_FREQUENCIES),
+  nextDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  notes: z.string().default(''),
+  isActive: z.boolean().default(true),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type RecurringRule = z.infer<typeof recurringRuleSchema>;
+
+export const categoryRuleSchema = z.object({
+  id: z.string(),
+  pattern: z.string().min(1),
+  matchField: z.enum(['merchant', 'originalStatement', 'both']).default('both'),
+  cleanMerchant: z.string().optional(),
+  categoryId: z.string(),
+  isActive: z.boolean().default(true),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type CategoryRule = z.infer<typeof categoryRuleSchema>;
+
+export const financeDatabaseSchema = z.object({
+  metadata: financeMetadataSchema,
+  accounts: z.array(accountSchema).default([]),
+  categories: z.array(categorySchema).default([]),
+  budgets: z.array(budgetSchema).default([]),
+  transactions: z.array(transactionSchema).default([]),
+  recurringRules: z.array(recurringRuleSchema).default([]),
+  categoryRules: z.array(categoryRuleSchema).default([]),
+});
+
+export type FinanceDatabase = z.infer<typeof financeDatabaseSchema>;
+
+export function isLiabilityAccount(type: AccountType): boolean {
+  return type === 'credit_card' || type === 'loan';
+}
+
+export function getTransactionFlowDirection(
+  tx: Pick<Transaction, 'type' | 'transferDirection'>,
+): FlowDirection {
+  if (tx.type === 'credit') return 'credit';
+  if (tx.type === 'debit') return 'debit';
+  return tx.transferDirection === 'credit' ? 'credit' : 'debit';
+}
+
+export function getEffectiveTransactionType(
+  tx: Pick<Transaction, 'type' | 'transferGroupId'>,
+  category?: Pick<Category, 'type'> | null,
+): TransactionType {
+  if (tx.type === 'transfer' || tx.transferGroupId || category?.type === 'transfer') {
+    return 'transfer';
+  }
+  return tx.type;
+}
+
+export function createUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export function createEmptyDatabase(currency = 'USD'): FinanceDatabase {
+  const now = new Date().toISOString();
+  return {
+    metadata: {
+      schemaVersion: '1.0.0',
+      lastUpdatedAt: now,
+      lastModifiedBy: 'web',
+      currency,
+    },
+    accounts: [],
+    categories: [],
+    budgets: [],
+    transactions: [],
+    recurringRules: [],
+    categoryRules: [],
+  };
+}

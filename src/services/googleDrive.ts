@@ -1,0 +1,641 @@
+import { createEmptyDatabase, FinanceDatabase, financeDatabaseSchema } from '@/types/finance';
+
+export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_SCOPE = `${DRIVE_FILE_SCOPE} openid email profile`;
+const FOLDER_NAME = 'PersonalFinanceApp';
+const DATA_FILE_NAME = 'finance_data.json';
+const BACKUPS_FOLDER_NAME = 'backups';
+const CLIENT_ID_STORAGE_KEY = 'gf_google_client_id';
+const TOKEN_SESSION_STORAGE_KEY = 'gf_google_token_session';
+
+export interface StoredTokenSession {
+  accessToken: string;
+  expiresAt: number;
+  userEmail?: string | null;
+}
+
+export function isTokenValid(
+  accessToken: string | null | undefined,
+  expiresAt: number | null | undefined,
+): boolean {
+  if (!accessToken) return false;
+  if (expiresAt && Date.now() >= expiresAt) return false;
+  return true;
+}
+
+export function saveTokenSession(session: StoredTokenSession): void {
+  try {
+    sessionStorage.setItem(TOKEN_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}
+
+export function loadTokenSession(): StoredTokenSession | null {
+  try {
+    const raw = sessionStorage.getItem(TOKEN_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredTokenSession>;
+    if (
+      typeof parsed.accessToken !== 'string' ||
+      typeof parsed.expiresAt !== 'number' ||
+      !isTokenValid(parsed.accessToken, parsed.expiresAt)
+    ) {
+      sessionStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return {
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+      userEmail: parsed.userEmail ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearTokenSession(): void {
+  try {
+    sessionStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+const PLACEHOLDER_CLIENT_IDS = new Set([
+  'your-client-id.apps.googleusercontent.com',
+  '1234567890-abc.apps.googleusercontent.com',
+  '1234567890-abcdef.apps.googleusercontent.com',
+]);
+
+const CLIENT_ID_PATTERN = /^\d+-[a-z0-9_.-]+\.apps\.googleusercontent\.com$/i;
+
+/**
+ * Cleans common copy-paste artifacts from Google Cloud Console, `.env` lines,
+ * or downloaded `client_secret_*.json` files.
+ */
+export function normalizeClientIdInput(raw: string): {
+  clientId: string;
+  warning?: string;
+} {
+  let cleaned = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  if (!cleaned) return { clientId: '' };
+
+  // Handle full JSON credential file paste
+  if (cleaned.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleaned) as {
+        web?: { client_id?: string };
+        installed?: { client_id?: string };
+        client_id?: string;
+      };
+      if (parsed.installed?.client_id) {
+        return {
+          clientId: parsed.installed.client_id.trim(),
+          warning:
+            'This JSON is for a Desktop ("installed") OAuth client. Browser sign-in requires a "Web application" OAuth Client ID.',
+        };
+      }
+      const extracted = parsed.web?.client_id ?? parsed.client_id;
+      if (extracted) {
+        cleaned = extracted.trim();
+      }
+    } catch {
+      // Fall through to normal string cleanup
+    }
+  }
+
+  // Strip accidental `VITE_GOOGLE_CLIENT_ID=` prefix
+  cleaned = cleaned.replace(/^(export\s+)?VITE_GOOGLE_CLIENT_ID\s*=\s*/i, '').trim();
+
+  // Strip wrapping single or double quotes and internal whitespace
+  cleaned = cleaned.replace(/^['"]+|['"]+$/g, '').replace(/\s+/g, '');
+
+  return { clientId: cleaned };
+}
+
+export function validateGoogleClientId(rawClientId: string): {
+  valid: boolean;
+  clientId: string;
+  error?: string;
+} {
+  const { clientId, warning } = normalizeClientIdInput(rawClientId);
+  if (!clientId) {
+    return {
+      valid: false,
+      clientId: '',
+      error: 'Google OAuth Client ID is empty.',
+    };
+  }
+  if (warning) {
+    return { valid: false, clientId, error: warning };
+  }
+  if (PLACEHOLDER_CLIENT_IDS.has(clientId.toLowerCase())) {
+    return {
+      valid: false,
+      clientId,
+      error:
+        'Placeholder Client ID detected. Replace it with your real Web OAuth Client ID from Google Cloud Console.',
+    };
+  }
+  if (/^GOCSPX-/i.test(clientId)) {
+    return {
+      valid: false,
+      clientId,
+      error:
+        'That is a Client Secret (GOCSPX-...). Paste the OAuth Client ID ending in .apps.googleusercontent.com instead.',
+    };
+  }
+  if (!clientId.toLowerCase().endsWith('.apps.googleusercontent.com')) {
+    return {
+      valid: false,
+      clientId,
+      error:
+        'Client ID must end with ".apps.googleusercontent.com" (e.g. 123456789-abc.apps.googleusercontent.com).',
+    };
+  }
+  if (!CLIENT_ID_PATTERN.test(clientId)) {
+    return {
+      valid: false,
+      clientId,
+      error:
+        'Invalid Client ID format. Expected "<project-number>-<id>.apps.googleusercontent.com" with no spaces or quotes.',
+    };
+  }
+  return { valid: true, clientId };
+}
+
+export interface GoogleUserProfile {
+  email: string;
+  name: string;
+  picture?: string;
+}
+
+export class DriveAuthError extends Error {
+  constructor(message = 'Google Drive session expired. Please reconnect.') {
+    super(message);
+    this.name = 'DriveAuthError';
+  }
+}
+
+export class DriveNotFoundError extends Error {
+  constructor(message = 'Google Drive data file was not found or was deleted.') {
+    super(message);
+    this.name = 'DriveNotFoundError';
+  }
+}
+
+export class DriveScopeError extends Error {
+  constructor(
+    message = 'Google Drive access was not granted. Click "Sign in with Google" again and check the box to allow LedgerDrive to access its Google Drive file.',
+  ) {
+    super(message);
+    this.name = 'DriveScopeError';
+  }
+}
+
+export type OAuthPrompt = '' | 'consent' | 'select_account' | 'select_account consent';
+
+interface GoogleTokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GoogleTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: OAuthPrompt }) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        oauth2: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            hint?: string;
+            include_granted_scopes?: boolean;
+            callback: (resp: GoogleTokenResponse) => void;
+            error_callback?: (err: { type: string; message?: string }) => void;
+          }) => GoogleTokenClient;
+          hasGrantedAllScopes?: (
+            tokenResponse: GoogleTokenResponse,
+            firstScope: string,
+            ...restScopes: string[]
+          ) => boolean;
+          revoke: (token: string, done?: () => void) => void;
+        };
+      };
+    };
+  }
+}
+
+export function hasGrantedDriveScope(resp: { scope?: string }): boolean {
+  if (typeof window !== 'undefined' && window.google?.accounts?.oauth2?.hasGrantedAllScopes) {
+    try {
+      return window.google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_FILE_SCOPE);
+    } catch {
+      // fall through to manual scope string check
+    }
+  }
+  if (typeof resp.scope === 'string') {
+    return resp.scope.split(/\s+/).includes(DRIVE_FILE_SCOPE);
+  }
+  return true;
+}
+
+export function getClientIdSource(): {
+  clientId: string;
+  source: 'localStorage' | 'env' | 'none';
+  envClientId: string;
+} {
+  const rawEnv = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '';
+  const normEnv = normalizeClientIdInput(rawEnv).clientId;
+  const envClientId = PLACEHOLDER_CLIENT_IDS.has(normEnv.toLowerCase()) ? '' : normEnv;
+
+  try {
+    const rawOverride = localStorage.getItem(CLIENT_ID_STORAGE_KEY) ?? '';
+    const normOverride = normalizeClientIdInput(rawOverride).clientId;
+    if (normOverride && !PLACEHOLDER_CLIENT_IDS.has(normOverride.toLowerCase())) {
+      return { clientId: normOverride, source: 'localStorage', envClientId };
+    }
+  } catch {
+    // ignore
+  }
+
+  if (envClientId) {
+    return { clientId: envClientId, source: 'env', envClientId };
+  }
+  return { clientId: '', source: 'none', envClientId: '' };
+}
+
+export function getConfiguredClientId(): string {
+  return getClientIdSource().clientId;
+}
+
+export function setConfiguredClientId(clientId: string): string {
+  const normalized = normalizeClientIdInput(clientId).clientId;
+  try {
+    if (normalized && !PLACEHOLDER_CLIENT_IDS.has(normalized.toLowerCase())) {
+      localStorage.setItem(CLIENT_ID_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(CLIENT_ID_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  return normalized;
+}
+
+let gisLoadPromise: Promise<void> | null = null;
+
+function ensureGisLoaded(): Promise<void> {
+  if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (!gisLoadPromise) {
+    gisLoadPromise = new Promise<void>((resolve, reject) => {
+      if (typeof document === 'undefined') {
+        gisLoadPromise = null;
+        reject(new Error('DOM unavailable for Google Identity Services.'));
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve();
+      script.onerror = () => {
+        gisLoadPromise = null;
+        reject(new Error('Failed to load Google Identity Services script.'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return gisLoadPromise;
+}
+
+/**
+ * Eagerly preloads the Google Identity Services script so `authenticate()` can
+ * invoke `requestAccessToken()` synchronously inside the user's click gesture
+ * without triggering browser popup blockers.
+ */
+export function preloadGis(): void {
+  if (typeof window === 'undefined') return;
+  void ensureGisLoaded().catch(() => {
+    // Ignore preload failures (e.g. offline mode); authenticate() will surface errors on click
+  });
+}
+
+function requestTokenWithLoadedGis(
+  clientId: string,
+  prompt: OAuthPrompt,
+  hint?: string,
+): Promise<{ accessToken: string; expiresAt: number }> {
+  return new Promise((resolve, reject) => {
+    const oauth2 = window.google?.accounts?.oauth2;
+    if (!oauth2) {
+      reject(new Error('Google Identity Services unavailable.'));
+      return;
+    }
+
+    const tokenClient = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: DRIVE_SCOPE,
+      include_granted_scopes: true,
+      ...(hint ? { hint } : {}),
+      callback: (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(new Error(resp.error_description || resp.error || 'Authentication cancelled.'));
+          return;
+        }
+        if (!hasGrantedDriveScope(resp)) {
+          reject(new DriveScopeError());
+          return;
+        }
+        const expiresInMs = (resp.expires_in ?? 3600) * 1000;
+        resolve({
+          accessToken: resp.access_token,
+          expiresAt: Date.now() + expiresInMs - 30_000,
+        });
+      },
+      error_callback: (err) => {
+        reject(new Error(err.message || `OAuth error: ${err.type}`));
+      },
+    });
+
+    tokenClient.requestAccessToken({ prompt });
+  });
+}
+
+/**
+ * Authenticates the user via Google Identity Services (GIS) OAuth 2.0
+ * using the minimal `drive.file` scope. Calls `requestAccessToken` synchronously
+ * when GIS is preloaded so browsers never block the OAuth popup.
+ */
+export function authenticate(
+  clientId = getConfiguredClientId(),
+  prompt: OAuthPrompt = 'select_account',
+  hint?: string,
+): Promise<{ accessToken: string; expiresAt: number }> {
+  const check = validateGoogleClientId(clientId);
+  if (!check.valid) {
+    return Promise.reject(
+      new Error(
+        check.error ??
+          'Google OAuth Client ID is not configured. Add it in Settings or VITE_GOOGLE_CLIENT_ID.',
+      ),
+    );
+  }
+  if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
+    return requestTokenWithLoadedGis(check.clientId, prompt, hint);
+  }
+  return ensureGisLoaded().then(() => requestTokenWithLoadedGis(check.clientId, prompt, hint));
+}
+
+export function signOut(accessToken?: string | null): void {
+  clearTokenSession();
+  if (accessToken && window.google?.accounts?.oauth2) {
+    try {
+      window.google.accounts.oauth2.revoke(accessToken);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function fetchGoogleUserProfile(
+  accessToken: string,
+): Promise<GoogleUserProfile | null> {
+  try {
+    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      email?: string;
+      name?: string;
+      picture?: string;
+    };
+    if (!json.email) return null;
+    return {
+      email: json.email,
+      name: json.name ?? json.email,
+      picture: json.picture,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function driveFetch(
+  url: string,
+  accessToken: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init.headers ?? {}),
+    },
+  });
+  if (res.status === 401) {
+    throw new DriveAuthError();
+  }
+  if (res.status === 404) {
+    throw new DriveNotFoundError();
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    if (
+      res.status === 403 &&
+      (body.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
+        body.includes('insufficientPermissions') ||
+        body.includes('insufficient authentication scopes'))
+    ) {
+      throw new DriveScopeError();
+    }
+    throw new Error(`Google Drive API error (${res.status}): ${body || res.statusText}`);
+  }
+  return res;
+}
+
+async function findFolder(
+  accessToken: string,
+  name: string,
+  parentId?: string,
+): Promise<string | null> {
+  const parentFilter = parentId ? ` and '${parentId}' in parents` : ` and 'root' in parents`;
+  const q = encodeURIComponent(
+    `name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parentFilter}`,
+  );
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&spaces=drive`,
+    accessToken,
+  );
+  const json = (await res.json()) as { files?: Array<{ id: string; name: string }> };
+  return json.files?.[0]?.id ?? null;
+}
+
+async function createFolder(
+  accessToken: string,
+  name: string,
+  parentId?: string,
+): Promise<string> {
+  const metadata: Record<string, unknown> = {
+    name,
+    mimeType: 'application/vnd.google-apps.folder',
+  };
+  if (parentId) metadata.parents = [parentId];
+
+  const res = await driveFetch('https://www.googleapis.com/drive/v3/files?fields=id', accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(metadata),
+  });
+  const json = (await res.json()) as { id: string };
+  return json.id;
+}
+
+async function ensureFolder(
+  accessToken: string,
+  name: string,
+  parentId?: string,
+): Promise<string> {
+  const existing = await findFolder(accessToken, name, parentId);
+  if (existing) return existing;
+  return createFolder(accessToken, name, parentId);
+}
+
+async function uploadMultipartJson(
+  accessToken: string,
+  name: string,
+  parentId: string,
+  payload: unknown,
+): Promise<{ id: string; modifiedTime: string }> {
+  const boundary = `-------gf_boundary_${Date.now()}`;
+  const metadata = JSON.stringify({
+    name,
+    mimeType: 'application/json',
+    parents: [parentId],
+  });
+  const body =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${metadata}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/json\r\n\r\n` +
+    `${JSON.stringify(payload, null, 2)}\r\n` +
+    `--${boundary}--`;
+
+  const res = await driveFetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',
+    accessToken,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    },
+  );
+  return (await res.json()) as { id: string; modifiedTime: string };
+}
+
+/**
+ * Finds `/PersonalFinanceApp/finance_data.json` or creates it with `initialData`.
+ */
+export async function findOrCreateDataFile(
+  accessToken: string,
+  initialData: FinanceDatabase = createEmptyDatabase(),
+): Promise<{ fileId: string; modifiedTime: string; isNew: boolean }> {
+  const folderId = await ensureFolder(accessToken, FOLDER_NAME);
+  const q = encodeURIComponent(
+    `name='${DATA_FILE_NAME}' and '${folderId}' in parents and trashed=false`,
+  );
+  const searchRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)&spaces=drive`,
+    accessToken,
+  );
+  const searchJson = (await searchRes.json()) as {
+    files?: Array<{ id: string; modifiedTime: string }>;
+  };
+
+  const existing = searchJson.files?.[0];
+  if (existing) {
+    return {
+      fileId: existing.id,
+      modifiedTime: existing.modifiedTime,
+      isNew: false,
+    };
+  }
+
+  const created = await uploadMultipartJson(accessToken, DATA_FILE_NAME, folderId, initialData);
+  return {
+    fileId: created.id,
+    modifiedTime: created.modifiedTime,
+    isNew: true,
+  };
+}
+
+export async function getFileMetadata(
+  accessToken: string,
+  fileId: string,
+): Promise<{ id: string; modifiedTime: string; trashed?: boolean }> {
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,modifiedTime,trashed`,
+    accessToken,
+  );
+  return (await res.json()) as { id: string; modifiedTime: string; trashed?: boolean };
+}
+
+/**
+ * Downloads and Zod-validates the remote `finance_data.json`.
+ */
+export async function loadData(accessToken: string, fileId: string): Promise<FinanceDatabase> {
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    accessToken,
+  );
+  const raw = await res.json();
+  return financeDatabaseSchema.parse(raw);
+}
+
+/**
+ * Saves the full `FinanceDatabase` JSON to the existing Drive file.
+ */
+export async function saveData(
+  accessToken: string,
+  fileId: string,
+  data: FinanceDatabase,
+): Promise<{ id: string; modifiedTime: string }> {
+  const res = await driveFetch(
+    `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime`,
+    accessToken,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data, null, 2),
+    },
+  );
+  return (await res.json()) as { id: string; modifiedTime: string };
+}
+
+/**
+ * Creates a timestamped backup snapshot inside `/PersonalFinanceApp/backups/`.
+ */
+export async function createBackupSnapshot(
+  accessToken: string,
+  data: FinanceDatabase,
+): Promise<{ id: string; name: string }> {
+  const rootFolderId = await ensureFolder(accessToken, FOLDER_NAME);
+  const backupsFolderId = await ensureFolder(accessToken, BACKUPS_FOLDER_NAME, rootFolderId);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const name = `finance_data_${stamp}.json`;
+  const created = await uploadMultipartJson(accessToken, name, backupsFolderId, data);
+  return { id: created.id, name };
+}
