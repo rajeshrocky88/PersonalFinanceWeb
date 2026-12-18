@@ -14,7 +14,11 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
-import { CATEGORY_ICON_OPTIONS, CategoryIcon } from '@/components/ui/CategoryIcon';
+import {
+  CATEGORY_ICON_KEYWORDS,
+  CATEGORY_ICON_OPTIONS,
+  CategoryIcon,
+} from '@/components/ui/CategoryIcon';
 
 const COLOR_SWATCHES = [
   '#2563EB',
@@ -55,8 +59,18 @@ export function CategoryManagerModal({
   const [budgetGroup, setBudgetGroup] = useState<BudgetGroup>('flexible');
   const [color, setColor] = useState(COLOR_SWATCHES[0]);
   const [icon, setIcon] = useState('tag');
+  const [iconSearch, setIconSearch] = useState('');
   const [pendingDeleteCat, setPendingDeleteCat] = useState<Category | null>(null);
   const [reassignTargetId, setReassignTargetId] = useState<string>('');
+
+  const filteredIcons = useMemo(() => {
+    const q = iconSearch.trim().toLowerCase();
+    if (!q) return CATEGORY_ICON_OPTIONS;
+    return CATEGORY_ICON_OPTIONS.filter((ic) => {
+      const kw = (CATEGORY_ICON_KEYWORDS[ic] ?? '').toLowerCase();
+      return ic.includes(q) || kw.includes(q);
+    });
+  }, [iconSearch]);
 
   const typeCounts = useMemo(() => {
     const counts: Record<CategoryType, number> = { expense: 0, income: 0, transfer: 0 };
@@ -73,6 +87,7 @@ export function CategoryManagerModal({
     setBudgetGroup('flexible');
     setColor(COLOR_SWATCHES[0]);
     setIcon('tag');
+    setIconSearch('');
   };
 
   const startEdit = (cat: Category) => {
@@ -212,25 +227,46 @@ export function CategoryManagerModal({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                Icon
-              </label>
-              <div className="grid grid-cols-6 gap-1.5">
-                {CATEGORY_ICON_OPTIONS.map((ic) => (
-                  <button
-                    key={ic}
-                    type="button"
-                    onClick={() => setIcon(ic)}
-                    className={`flex h-8 items-center justify-center rounded-lg border text-slate-600 transition cursor-pointer dark:text-slate-300 ${
-                      icon === ic
-                        ? 'border-blue-500 bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
-                        : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900'
-                    }`}
-                    title={ic}
-                  >
-                    <CategoryIcon name={ic} className="h-4 w-4" />
-                  </button>
-                ))}
+              <div className="mb-1 flex items-center justify-between">
+                <label
+                  htmlFor="category-icon-search"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                >
+                  Icon ({CATEGORY_ICON_OPTIONS.length})
+                </label>
+              </div>
+              <Input
+                id="category-icon-search"
+                value={iconSearch}
+                onChange={(e) => setIconSearch(e.target.value)}
+                placeholder="Search icons (e.g. coffee, pet, gym, gas)..."
+                className="mb-2 h-8 text-xs"
+              />
+              <div className="grid max-h-36 grid-cols-6 gap-1.5 overflow-y-auto pr-1">
+                {filteredIcons.map((ic) => {
+                  const label = CATEGORY_ICON_KEYWORDS[ic]?.split(' ')[0] ?? ic;
+                  return (
+                    <button
+                      key={ic}
+                      type="button"
+                      onClick={() => setIcon(ic)}
+                      className={`flex h-8 items-center justify-center rounded-lg border text-slate-600 transition cursor-pointer dark:text-slate-300 ${
+                        icon === ic
+                          ? 'border-blue-500 bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900'
+                      }`}
+                      title={`${label} (${ic})`}
+                      aria-label={`Select ${label} icon`}
+                    >
+                      <CategoryIcon name={ic} className="h-4 w-4" />
+                    </button>
+                  );
+                })}
+                {filteredIcons.length === 0 && (
+                  <div className="col-span-6 py-3 text-center text-[11px] text-slate-400">
+                    No matching icons
+                  </div>
+                )}
               </div>
             </div>
 

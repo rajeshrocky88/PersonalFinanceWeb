@@ -13,6 +13,7 @@ import {
 import { formatLocalDate } from '@/utils/formatters';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
+import { DatePicker } from '@/components/ui/DatePicker';
 import { Input, Select, Textarea } from '@/components/ui/Input';
 
 const txFormSchema = z.object({
@@ -360,12 +361,7 @@ export function TransactionFormModal({
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
                     Date
                   </label>
-                  <Input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    required
-                  />
+                  <DatePicker value={date} onChange={setDate} ariaLabel="Transfer date" />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
@@ -414,12 +410,7 @@ export function TransactionFormModal({
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
                     Date
                   </label>
-                  <Input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    required
-                  />
+                  <DatePicker value={date} onChange={setDate} ariaLabel="Transaction date" />
                 </div>
               </div>
 

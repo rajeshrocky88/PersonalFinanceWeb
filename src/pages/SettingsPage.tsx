@@ -23,6 +23,7 @@ import { isTokenValid, preloadGis } from '@/services/googleDrive';
 import { formatLocalDate, formatRelativeTime } from '@/utils/formatters';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
+import { DatePicker } from '@/components/ui/DatePicker';
 import { Input, Select } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Money } from '@/components/ui/Money';
@@ -389,11 +390,10 @@ export function SettingsPage() {
                 </option>
               ))}
             </Select>
-            <Input
-              aria-label="Recurring next due date"
-              type="date"
+            <DatePicker
               value={recNextDate}
-              onChange={(e) => setRecNextDate(e.target.value)}
+              onChange={setRecNextDate}
+              ariaLabel="Recurring next due date"
             />
             <Select
               aria-label="Recurring account"
