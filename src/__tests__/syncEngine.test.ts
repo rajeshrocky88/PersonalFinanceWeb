@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { mergeBudgetsLWW, mergeFinanceDatabases, mergeRecordsLWW } from '@/services/syncEngine';
-import { Budget, createEmptyDatabase, financeDatabaseSchema } from '@/types/finance';
+import {
+  mergeBudgetsLWW,
+  mergeFinanceDatabases,
+  mergeMobileTransactions,
+  mergeRecordsLWW,
+} from '@/services/syncEngine';
+import {
+  Budget,
+  createEmptyDatabase,
+  financeDatabaseSchema,
+  mobileTransactionsInboxSchema,
+} from '@/types/finance';
 import { createStarterDriveDatabase } from '@/utils/demoData';
 
 describe('syncEngine LWW merge', () => {
@@ -74,5 +84,88 @@ describe('syncEngine LWW merge', () => {
     expect(parsed.accounts).toHaveLength(0);
     expect(parsed.transactions).toHaveLength(0);
     expect(parsed.categories.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('merges mobile debit, credit, and paired transfer transactions idempotently and updates balances', () => {
+    const db = createStarterDriveDatabase('USD');
+    const now = '2026-12-18T10:00:00Z';
+    db.accounts.push(
+      {
+        id: 'acc-checking',
+        name: 'Main Checking',
+        type: 'checking',
+        balance: 1000,
+        institution: 'Chase',
+        createdAt: now,
+        updatedAt: now,
+        isDeleted: false,
+      },
+      {
+        id: 'acc-card',
+        name: 'Sapphire Card',
+        type: 'credit_card',
+        balance: 300,
+        institution: 'Chase',
+        createdAt: now,
+        updatedAt: now,
+        isDeleted: false,
+      },
+    );
+
+    const inbox = mobileTransactionsInboxSchema.parse({
+      schemaVersion: '1.0.0',
+      source: 'mobile',
+      transactions: [
+        {
+          id: 'mob-tx-1',
+          date: '2026-12-18',
+          type: 'debit',
+          amount: 42.5,
+          merchant: "Trader Joe's",
+          accountName: 'Main Checking',
+          categoryName: 'Groceries',
+        },
+        {
+          id: 'mob-tx-2',
+          date: '2026-12-18',
+          type: 'credit',
+          amount: 200,
+          merchant: 'Side Gig',
+          accountName: 'Main Checking',
+          categoryName: 'Consulting Income',
+        },
+        {
+          id: 'mob-tx-3',
+          date: '2026-12-18',
+          type: 'transfer',
+          amount: 100,
+          merchant: 'CC Payment',
+          accountName: 'Main Checking',
+          toAccountName: 'Sapphire Card',
+        },
+      ],
+    });
+
+    const first = mergeMobileTransactions(db, inbox);
+    expect(first.importedCount).toBe(3);
+    expect(first.skippedCount).toBe(0);
+
+    // 1000 - 42.5 + 200 - 100 = 1057.5
+    expect(first.merged.accounts.find((a) => a.id === 'acc-checking')?.balance).toBe(1057.5);
+    // 300 - 100 = 200
+    expect(first.merged.accounts.find((a) => a.id === 'acc-card')?.balance).toBe(200);
+    // Paired transfer produces 2 legs + 2 single tx = 4 records, all marked reviewed: false
+    expect(first.merged.transactions).toHaveLength(4);
+    expect(first.merged.transactions.every((t) => t.reviewed === false)).toBe(true);
+    // Auto-created 'Consulting Income' category as income
+    expect(
+      first.merged.categories.find((c) => c.name === 'Consulting Income')?.type,
+    ).toBe('income');
+
+    // Re-merging the exact same inbox is 100% idempotent (no duplicates or double balance changes)
+    const second = mergeMobileTransactions(first.merged, inbox);
+    expect(second.importedCount).toBe(0);
+    expect(second.skippedCount).toBe(3);
+    expect(second.merged.accounts.find((a) => a.id === 'acc-checking')?.balance).toBe(1057.5);
   });
 });

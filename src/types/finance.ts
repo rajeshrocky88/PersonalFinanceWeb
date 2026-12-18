@@ -211,3 +211,58 @@ export function createEmptyDatabase(currency = 'USD'): FinanceDatabase {
     categoryRules: [],
   };
 }
+
+export const mobileTransactionItemSchema = z.object({
+  id: z.string().min(1),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
+  type: z.enum(TRANSACTION_TYPES),
+  amount: z.number().nonnegative(),
+  merchant: z.string().min(1),
+  accountId: z.string().optional(),
+  accountName: z.string().optional(),
+  categoryId: z.string().optional(),
+  categoryName: z.string().optional(),
+  toAccountId: z.string().optional(),
+  toAccountName: z.string().optional(),
+  transferDirection: z.enum(FLOW_DIRECTIONS).nullable().optional(),
+  originalStatement: z.string().optional().default(''),
+  notes: z.string().optional().default(''),
+  tags: z.array(z.string()).optional(),
+  owner: z.string().optional().default('Personal'),
+  pending: z.boolean().optional().default(false),
+  updateBalance: z.boolean().optional().default(true),
+  externalId: z.string().nullable().optional().default(null),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+
+export type MobileTransactionItem = z.infer<typeof mobileTransactionItemSchema>;
+
+export const mobileTransactionsInboxSchema = z.object({
+  schemaVersion: z.string().default('1.0.0'),
+  source: z.string().default('mobile'),
+  updatedAt: z.string().optional(),
+  transactions: z.array(mobileTransactionItemSchema).default([]),
+});
+
+export type MobileTransactionsInbox = z.infer<typeof mobileTransactionsInboxSchema>;
+
+export interface MobileCatalog {
+  schemaVersion: '1.0.0';
+  updatedAt: string;
+  currency: string;
+  accounts: Array<{
+    id: string;
+    name: string;
+    type: AccountType;
+    institution: string;
+  }>;
+  categories: Array<{
+    id: string;
+    name: string;
+    type: CategoryType;
+    budgetGroup: BudgetGroup;
+    color: string;
+    icon: string;
+  }>;
+}

@@ -1547,11 +1547,9 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           lastImportUndoMeta: undoMeta,
         });
 
-        if (shouldPushMerged) {
-          await get().syncNow();
-          if (get().syncStatus === 'error') {
-            return false;
-          }
+        await get().syncNow();
+        if (get().syncStatus === 'error') {
+          return false;
         }
 
         forceConsentOnNextLogin = false;
@@ -1686,7 +1684,13 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             });
           }
 
-          if (result.mergedFromRemote && result.remoteWinsCount > 0) {
+          if (result.mobileImportedCount && result.mobileImportedCount > 0) {
+            toast.success(
+              `Synced with Drive — imported ${result.mobileImportedCount} mobile ${
+                result.mobileImportedCount === 1 ? 'transaction' : 'transactions'
+              }`,
+            );
+          } else if (result.mergedFromRemote && result.remoteWinsCount > 0) {
             toast.info(`Synced with Drive (merged ${result.remoteWinsCount} remote updates)`);
           } else if (showSuccessToast) {
             toast.success('Synced with Google Drive');

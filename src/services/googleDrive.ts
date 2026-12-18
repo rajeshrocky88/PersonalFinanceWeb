@@ -1,10 +1,20 @@
-import { createEmptyDatabase, FinanceDatabase, financeDatabaseSchema } from '@/types/finance';
+import {
+  createEmptyDatabase,
+  FinanceDatabase,
+  financeDatabaseSchema,
+  MobileCatalog,
+  MobileTransactionsInbox,
+  mobileTransactionsInboxSchema,
+} from '@/types/finance';
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_SCOPE = `${DRIVE_FILE_SCOPE} openid email profile`;
 const FOLDER_NAME = 'PersonalFinanceApp';
 const DATA_FILE_NAME = 'finance_data.json';
 const BACKUPS_FOLDER_NAME = 'backups';
+export const MOBILE_INBOX_FILE_NAME = 'mobile_transactions.json';
+const MOBILE_INBOX_ALT_NAME = 'mobile_transaction.json';
+export const MOBILE_CATALOG_FILE_NAME = 'mobile_catalog.json';
 const CLIENT_ID_STORAGE_KEY = 'gf_google_client_id';
 const TOKEN_SESSION_STORAGE_KEY = 'gf_google_token_session';
 
@@ -638,4 +648,121 @@ export async function createBackupSnapshot(
   const name = `finance_data_${stamp}.json`;
   const created = await uploadMultipartJson(accessToken, name, backupsFolderId, data);
   return { id: created.id, name };
+}
+
+/**
+ * Finds `/PersonalFinanceApp/mobile_transactions.json` (or `mobile_transaction.json`) if present.
+ */
+export async function findMobileInboxFiles(
+  accessToken: string,
+): Promise<Array<{ fileId: string; name: string; modifiedTime: string }>> {
+  const folderId = await findFolder(accessToken, FOLDER_NAME);
+  if (!folderId) return [];
+
+  const q = encodeURIComponent(
+    `(name='${MOBILE_INBOX_FILE_NAME}' or name='${MOBILE_INBOX_ALT_NAME}') and '${folderId}' in parents and trashed=false`,
+  );
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&spaces=drive`,
+    accessToken,
+  );
+  const json = (await res.json()) as {
+    files?: Array<{ id: string; name: string; modifiedTime: string }>;
+  };
+  return (json.files ?? []).map((f) => ({
+    fileId: f.id,
+    name: f.name,
+    modifiedTime: f.modifiedTime,
+  }));
+}
+
+/**
+ * Downloads and Zod-validates a mobile transaction inbox JSON file from Google Drive.
+ */
+export async function loadMobileInbox(
+  accessToken: string,
+  fileId: string,
+): Promise<MobileTransactionsInbox> {
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    accessToken,
+  );
+  const raw = await res.json();
+  return mobileTransactionsInboxSchema.parse(raw);
+}
+
+/**
+ * Deletes a file from Google Drive (idempotent if already deleted).
+ */
+export async function deleteDriveFile(accessToken: string, fileId: string): Promise<void> {
+  try {
+    await driveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+      accessToken,
+      { method: 'DELETE' },
+    );
+  } catch (err) {
+    if (err instanceof DriveNotFoundError) return;
+    throw err;
+  }
+}
+
+/**
+ * Publishes a lightweight `/PersonalFinanceApp/mobile_catalog.json` containing
+ * active accounts and categories so a companion mobile app can populate dropdowns.
+ */
+export async function saveMobileCatalog(
+  accessToken: string,
+  data: FinanceDatabase,
+): Promise<void> {
+  const folderId = await ensureFolder(accessToken, FOLDER_NAME);
+  const catalog: MobileCatalog = {
+    schemaVersion: '1.0.0',
+    updatedAt: new Date().toISOString(),
+    currency: data.metadata.currency || 'USD',
+    accounts: data.accounts
+      .filter((a) => !a.isDeleted)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        type: a.type,
+        institution: a.institution,
+      })),
+    categories: data.categories
+      .filter((c) => !c.isDeleted)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        type: c.type,
+        budgetGroup: c.budgetGroup,
+        color: c.color,
+        icon: c.icon,
+      })),
+  };
+
+  const q = encodeURIComponent(
+    `name='${MOBILE_CATALOG_FILE_NAME}' and '${folderId}' in parents and trashed=false`,
+  );
+  const searchRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`,
+    accessToken,
+  );
+  const searchJson = (await searchRes.json()) as {
+    files?: Array<{ id: string }>;
+  };
+  const existingId = searchJson.files?.[0]?.id;
+
+  if (existingId) {
+    await driveFetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingId)}?uploadType=media&fields=id`,
+      accessToken,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(catalog, null, 2),
+      },
+    );
+  } else {
+    await uploadMultipartJson(accessToken, MOBILE_CATALOG_FILE_NAME, folderId, catalog);
+  }
 }
