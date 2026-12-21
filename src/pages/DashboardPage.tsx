@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { addMonths, format, parseISO, subMonths } from 'date-fns';
 import {
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
 } from 'lucide-react';
 import {
   Area,
@@ -46,6 +47,12 @@ import { Badge } from '@/components/ui/Badge';
 import { Money } from '@/components/ui/Money';
 import { CategoryIcon } from '@/components/ui/CategoryIcon';
 
+const YearReviewModal = lazy(() =>
+  import('@/components/dashboard/YearReviewModal').then((m) => ({
+    default: m.YearReviewModal,
+  })),
+);
+
 export function DashboardPage() {
   const navigate = useNavigate();
   const data = useFinanceStore((s) => s.data);
@@ -55,7 +62,10 @@ export function DashboardPage() {
   const privacyMode = useFinanceStore((s) => s.privacyMode);
 
   const [trendMode, setTrendMode] = useState<'monthly' | 'daily'>('monthly');
+  const [yearReviewOpen, setYearReviewOpen] = useState(false);
   const currency = data.metadata.currency;
+  const isDecember = selectedMonth.endsWith('-12');
+  const selectedYear = Number(selectedMonth.slice(0, 4));
 
   const netWorth = useMemo(() => computeNetWorth(data.accounts), [data.accounts]);
   const summary = useMemo(
@@ -157,17 +167,30 @@ export function DashboardPage() {
           </Button>
         </div>
 
-        {needsReviewCount > 0 && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate('/transactions?status=needs_review')}
-            className="border-amber-300 bg-amber-50/70 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {needsReviewCount} transactions need review
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isDecember && (
+            <Button
+              size="sm"
+              onClick={() => setYearReviewOpen(true)}
+              className="bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm hover:from-indigo-700 hover:to-violet-700"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Your {selectedYear} Year Review
+            </Button>
+          )}
+
+          {needsReviewCount > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/transactions?status=needs_review')}
+              className="border-amber-300 bg-amber-50/70 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {needsReviewCount} transactions need review
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -597,6 +620,16 @@ export function DashboardPage() {
           </Card>
         </div>
       </div>
+
+      <Suspense fallback={null}>
+        {yearReviewOpen && isDecember && (
+          <YearReviewModal
+            open={yearReviewOpen && isDecember}
+            onOpenChange={setYearReviewOpen}
+            year={selectedYear}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
