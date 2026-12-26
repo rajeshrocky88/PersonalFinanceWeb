@@ -44,6 +44,7 @@ import {
   loadTokenSession,
   OAuthPrompt,
   preloadGis,
+  refreshAccessTokenSilently,
   saveTokenSession,
   signOut,
 } from '@/services/googleDrive';
@@ -227,6 +228,7 @@ interface FinanceStoreState {
     prompt?: OAuthPrompt;
     silentErrorToast?: boolean;
   }) => Promise<boolean>;
+  refreshSessionIfNeeded: () => Promise<boolean>;
   disconnectGoogleDrive: (redirectToLogin?: boolean) => Promise<void>;
   syncNow: (options?: { manual?: boolean }) => Promise<void>;
   pullFromDrive: () => Promise<void>;
@@ -234,6 +236,7 @@ interface FinanceStoreState {
 }
 
 let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let tokenRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let mutationVersion = 0;
 let activeSyncPromise: Promise<void> | null = null;
 let resyncQueued = false;
@@ -258,9 +261,61 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       : null;
   };
 
+  const scheduleProactiveTokenRefresh = (expiresAt: number | null | undefined) => {
+    if (tokenRefreshTimer) {
+      clearTimeout(tokenRefreshTimer);
+      tokenRefreshTimer = null;
+    }
+    if (!expiresAt) return;
+    // Refresh 2 minutes before expiry (minimum 15s delay)
+    const delayMs = Math.max(15_000, expiresAt - Date.now() - 120_000);
+    tokenRefreshTimer = setTimeout(() => {
+      void get().refreshSessionIfNeeded();
+    }, delayMs);
+  };
+
+  const ensureValidAccessToken = async (): Promise<string | null> => {
+    const state = get();
+    if (
+      isTokenValid(state.accessToken, state.tokenExpiresAt) &&
+      (!state.tokenExpiresAt || state.tokenExpiresAt - Date.now() > 60_000)
+    ) {
+      return state.accessToken;
+    }
+
+    const refreshed = await refreshAccessTokenSilently();
+    if (refreshed) {
+      const current = get();
+      saveTokenSession({
+        accessToken: refreshed.accessToken,
+        expiresAt: refreshed.expiresAt,
+        userEmail: current.syncMeta.userEmail,
+      });
+      const recoveredStatus: SyncStatus =
+        current.syncStatus === 'auth_expired'
+          ? current.syncMeta.hasUnsyncedChanges
+            ? 'unsaved'
+            : 'synced'
+          : current.syncStatus;
+      set({
+        accessToken: refreshed.accessToken,
+        tokenExpiresAt: refreshed.expiresAt,
+        syncStatus: recoveredStatus,
+        syncError: current.syncStatus === 'auth_expired' ? null : current.syncError,
+      });
+      scheduleProactiveTokenRefresh(refreshed.expiresAt);
+      return refreshed.accessToken;
+    }
+
+    if (isTokenValid(state.accessToken, state.tokenExpiresAt)) {
+      return state.accessToken;
+    }
+    return null;
+  };
+
   const scheduleDebouncedSync = () => {
     const state = get();
-    if (isTokenValid(state.accessToken, state.tokenExpiresAt)) {
+    if (isTokenValid(state.accessToken, state.tokenExpiresAt) || state.syncMeta.fileId) {
       if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
       syncDebounceTimer = setTimeout(() => {
         void get().syncNow();
@@ -337,8 +392,8 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       const syncMeta = await loadDriveSyncMeta();
       const undoMeta = await loadScopedUndoMeta(syncMeta.userEmail);
 
-      // Restore non-expired Google OAuth token from sessionStorage so reloads
-      // retain the active Google sign-in session.
+      // Restore non-expired Google OAuth token from storage so reloads
+      // retain the active Google sign-in session, or silently refresh if expired.
       const storedToken = loadTokenSession();
       const canRestoreToken =
         storedToken &&
@@ -346,8 +401,26 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           !storedToken.userEmail ||
           storedToken.userEmail.toLowerCase() === syncMeta.userEmail.toLowerCase());
 
+      let activeAccessToken = canRestoreToken ? storedToken.accessToken : null;
+      let activeExpiresAt = canRestoreToken ? storedToken.expiresAt : null;
+      let refreshedOnInit = false;
+
+      if (!activeAccessToken && (syncMeta.fileId || syncMeta.userEmail)) {
+        const refreshed = await refreshAccessTokenSilently();
+        if (refreshed) {
+          activeAccessToken = refreshed.accessToken;
+          activeExpiresAt = refreshed.expiresAt;
+          refreshedOnInit = true;
+          saveTokenSession({
+            accessToken: refreshed.accessToken,
+            expiresAt: refreshed.expiresAt,
+            userEmail: syncMeta.userEmail,
+          });
+        }
+      }
+
       const hasLinkedAccount = Boolean(
-        canRestoreToken || syncMeta.fileId || syncMeta.userEmail,
+        activeAccessToken || syncMeta.fileId || syncMeta.userEmail,
       );
 
       set({
@@ -355,11 +428,18 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         hasCompletedOnboarding: hasLinkedAccount && getInitialOnboarding(),
         data: cached,
         syncMeta,
-        accessToken: canRestoreToken ? storedToken.accessToken : null,
-        tokenExpiresAt: canRestoreToken ? storedToken.expiresAt : null,
+        accessToken: activeAccessToken,
+        tokenExpiresAt: activeExpiresAt,
         syncStatus: deriveInitialDriveSyncStatus(syncMeta),
         lastImportUndoMeta: undoMeta,
       });
+
+      if (activeExpiresAt) {
+        scheduleProactiveTokenRefresh(activeExpiresAt);
+      }
+      if (refreshedOnInit && syncMeta.hasUnsyncedChanges) {
+        void get().syncNow();
+      }
     },
 
     setCurrency: (currency) => {
@@ -1534,6 +1614,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         }
         await saveCachedDataset(nextData);
         saveTokenSession({ accessToken, expiresAt, userEmail: resolvedEmail });
+        scheduleProactiveTokenRefresh(expiresAt);
         const undoMeta = await loadScopedUndoMeta(resolvedEmail);
 
         set({
@@ -1580,8 +1661,20 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       }
     },
 
+    refreshSessionIfNeeded: async () => {
+      const token = await ensureValidAccessToken();
+      if (token && get().syncMeta.hasUnsyncedChanges) {
+        void get().syncNow();
+      }
+      return Boolean(token);
+    },
+
     disconnectGoogleDrive: async (redirectToLogin = false) => {
       if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      if (tokenRefreshTimer) {
+        clearTimeout(tokenRefreshTimer);
+        tokenRefreshTimer = null;
+      }
       signOut(get().accessToken);
       forceConsentOnNextLogin = true;
 
@@ -1618,12 +1711,24 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     syncNow: async (options) => {
       const state = get();
 
-      if (!isTokenValid(state.accessToken, state.tokenExpiresAt)) {
+      let validToken: string | null =
+        isTokenValid(state.accessToken, state.tokenExpiresAt) &&
+        (!state.tokenExpiresAt || state.tokenExpiresAt - Date.now() > 60_000)
+          ? state.accessToken
+          : null;
+
+      if (!validToken) {
+        validToken = await ensureValidAccessToken();
+      }
+
+      if (!validToken) {
         clearTokenSession();
         set({ syncStatus: 'auth_expired', accessToken: null, tokenExpiresAt: null });
         if (options?.manual) {
           toast.info('Google Drive session expired — reconnecting...');
-          await get().connectGoogleDrive();
+          await get().connectGoogleDrive({
+            prompt: get().syncMeta.userEmail ? '' : 'select_account',
+          });
         }
         return;
       }
@@ -1642,11 +1747,31 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
         set({ syncStatus: 'syncing', syncError: null });
         try {
-          const result = await syncWithDrive({
-            localData: snapState.data,
-            accessToken: snapState.accessToken,
-            syncMeta: snapState.syncMeta,
-          });
+          let result;
+          try {
+            result = await syncWithDrive({
+              localData: snapState.data,
+              accessToken: snapState.accessToken,
+              syncMeta: snapState.syncMeta,
+            });
+          } catch (innerErr) {
+            if (innerErr instanceof DriveAuthError) {
+              clearTokenSession();
+              set({ accessToken: null, tokenExpiresAt: null });
+              const retriedToken = await ensureValidAccessToken();
+              if (retriedToken) {
+                result = await syncWithDrive({
+                  localData: get().data,
+                  accessToken: retriedToken,
+                  syncMeta: get().syncMeta,
+                });
+              } else {
+                throw innerErr;
+              }
+            } else {
+              throw innerErr;
+            }
+          }
 
           // Abort applying stale result if user signed out or switched account mid-flight
           const current = get();
@@ -1737,14 +1862,15 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
     pullFromDrive: async () => {
       const state = get();
-      if (!state.accessToken || !state.syncMeta.fileId) {
+      const token = await ensureValidAccessToken();
+      if (!token || !state.syncMeta.fileId) {
         toast.error('Connect Google Drive first');
         return;
       }
       const versionAtStart = mutationVersion;
       set({ syncStatus: 'syncing' });
       try {
-        const remote = await loadData(state.accessToken, state.syncMeta.fileId);
+        const remote = await loadData(token, state.syncMeta.fileId);
         const current = get();
         const nextData =
           mutationVersion !== versionAtStart
@@ -1780,13 +1906,13 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     },
 
     backupToDrive: async () => {
-      const state = get();
-      if (!state.accessToken) {
+      const token = await ensureValidAccessToken();
+      if (!token) {
         toast.error('Connect Google Drive first');
         return;
       }
       try {
-        const res = await createBackupSnapshot(state.accessToken, state.data);
+        const res = await createBackupSnapshot(token, get().data);
         toast.success(`Backup saved to Drive: ${res.name}`);
       } catch (err) {
         if (err instanceof DriveAuthError) {

@@ -12,9 +12,20 @@ ENV VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID
 
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM node:22-alpine
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=builder /app/dist /usr/share/nginx/html
+WORKDIR /app
+
+ARG VITE_GOOGLE_CLIENT_ID=""
+ENV NODE_ENV=production \
+    PORT=8080 \
+    GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID
+
+COPY --from=builder /app/dist ./dist
+COPY server ./server
+
+USER node
 
 EXPOSE 8080
+
+CMD ["node", "server/index.mjs"]

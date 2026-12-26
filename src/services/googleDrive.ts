@@ -33,17 +33,52 @@ export function isTokenValid(
   return true;
 }
 
+function getPreferredTokenStorage(): Storage | null {
+  try {
+    if (
+      typeof localStorage !== 'undefined' &&
+      typeof localStorage.getItem === 'function' &&
+      typeof localStorage.setItem === 'function' &&
+      typeof localStorage.removeItem === 'function'
+    ) {
+      return localStorage;
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (
+      typeof sessionStorage !== 'undefined' &&
+      typeof sessionStorage.getItem === 'function' &&
+      typeof sessionStorage.setItem === 'function' &&
+      typeof sessionStorage.removeItem === 'function'
+    ) {
+      return sessionStorage;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export function saveTokenSession(session: StoredTokenSession): void {
   try {
-    sessionStorage.setItem(TOKEN_SESSION_STORAGE_KEY, JSON.stringify(session));
+    const storage = getPreferredTokenStorage();
+    storage?.setItem(TOKEN_SESSION_STORAGE_KEY, JSON.stringify(session));
   } catch {
     // ignore storage quota / private mode errors
   }
 }
 
 export function loadTokenSession(): StoredTokenSession | null {
+  const storage = getPreferredTokenStorage();
+  if (!storage) return null;
   try {
-    const raw = sessionStorage.getItem(TOKEN_SESSION_STORAGE_KEY);
+    const raw =
+      storage.getItem(TOKEN_SESSION_STORAGE_KEY) ??
+      (typeof sessionStorage !== 'undefined' && typeof sessionStorage.getItem === 'function'
+        ? sessionStorage.getItem(TOKEN_SESSION_STORAGE_KEY)
+        : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredTokenSession>;
     if (
@@ -51,7 +86,7 @@ export function loadTokenSession(): StoredTokenSession | null {
       typeof parsed.expiresAt !== 'number' ||
       !isTokenValid(parsed.accessToken, parsed.expiresAt)
     ) {
-      sessionStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
+      clearTokenSession();
       return null;
     }
     return {
@@ -66,7 +101,16 @@ export function loadTokenSession(): StoredTokenSession | null {
 
 export function clearTokenSession(): void {
   try {
-    sessionStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage.removeItem === 'function') {
+      sessionStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
+    }
   } catch {
     // ignore
   }
@@ -218,6 +262,17 @@ interface GoogleTokenClient {
   requestAccessToken: (overrideConfig?: { prompt?: OAuthPrompt }) => void;
 }
 
+interface GoogleCodeResponse {
+  code?: string;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GoogleCodeClient {
+  requestCode: () => void;
+}
+
 declare global {
   interface Window {
     google?: {
@@ -231,8 +286,18 @@ declare global {
             callback: (resp: GoogleTokenResponse) => void;
             error_callback?: (err: { type: string; message?: string }) => void;
           }) => GoogleTokenClient;
+          initCodeClient?: (config: {
+            client_id: string;
+            scope: string;
+            ux_mode?: 'popup';
+            select_account?: boolean;
+            hint?: string;
+            include_granted_scopes?: boolean;
+            callback: (resp: GoogleCodeResponse) => void;
+            error_callback?: (err: { type: string; message?: string }) => void;
+          }) => GoogleCodeClient;
           hasGrantedAllScopes?: (
-            tokenResponse: GoogleTokenResponse,
+            tokenResponse: { scope?: string },
             firstScope: string,
             ...restScopes: string[]
           ) => boolean;
@@ -301,6 +366,99 @@ export function setConfiguredClientId(clientId: string): string {
 }
 
 let gisLoadPromise: Promise<void> | null = null;
+let cachedAuthConfig: { offlineRefreshEnabled: boolean; hasRefreshSession: boolean } = {
+  offlineRefreshEnabled: false,
+  hasRefreshSession: false,
+};
+let activeRefreshPromise: Promise<{ accessToken: string; expiresAt: number } | null> | null = null;
+
+export async function fetchAuthServerConfig(): Promise<{
+  offlineRefreshEnabled: boolean;
+  hasRefreshSession: boolean;
+}> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    return cachedAuthConfig;
+  }
+  try {
+    const res = await fetch('/api/auth/config', {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return cachedAuthConfig;
+    const json = (await res.json()) as Partial<{
+      offlineRefreshEnabled: boolean;
+      hasRefreshSession: boolean;
+    }>;
+    cachedAuthConfig = {
+      offlineRefreshEnabled: Boolean(json.offlineRefreshEnabled),
+      hasRefreshSession: Boolean(json.hasRefreshSession),
+    };
+  } catch {
+    // Standalone static / offline mode — keep default false
+  }
+  return cachedAuthConfig;
+}
+
+export async function refreshAccessTokenSilently(): Promise<{
+  accessToken: string;
+  expiresAt: number;
+} | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  if (activeRefreshPromise) return activeRefreshPromise;
+
+  activeRefreshPromise = (async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          cachedAuthConfig.hasRefreshSession = false;
+        }
+        return null;
+      }
+      const json = (await res.json()) as {
+        accessToken?: string;
+        expiresAt?: number;
+      };
+      if (typeof json.accessToken !== 'string' || typeof json.expiresAt !== 'number') {
+        return null;
+      }
+      cachedAuthConfig.offlineRefreshEnabled = true;
+      cachedAuthConfig.hasRefreshSession = true;
+      return {
+        accessToken: json.accessToken,
+        expiresAt: json.expiresAt,
+      };
+    } catch {
+      return null;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
+export async function logoutServerSession(): Promise<void> {
+  cachedAuthConfig.hasRefreshSession = false;
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    });
+  } catch {
+    // ignore
+  }
+}
 
 function ensureGisLoaded(): Promise<void> {
   if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
@@ -335,8 +493,83 @@ function ensureGisLoaded(): Promise<void> {
  */
 export function preloadGis(): void {
   if (typeof window === 'undefined') return;
+  void fetchAuthServerConfig();
   void ensureGisLoaded().catch(() => {
     // Ignore preload failures (e.g. offline mode); authenticate() will surface errors on click
+  });
+}
+
+function requestCodeWithLoadedGis(
+  clientId: string,
+  prompt: OAuthPrompt,
+  hint?: string,
+): Promise<{ accessToken: string; expiresAt: number; hasRefreshSession?: boolean }> {
+  return new Promise((resolve, reject) => {
+    const initCodeClient = window.google?.accounts?.oauth2?.initCodeClient;
+    if (!initCodeClient) {
+      reject(new Error('Google Authorization Code client unavailable.'));
+      return;
+    }
+
+    const codeClient = initCodeClient({
+      client_id: clientId,
+      scope: DRIVE_SCOPE,
+      ux_mode: 'popup',
+      include_granted_scopes: true,
+      select_account: prompt.includes('select_account'),
+      ...(hint ? { hint } : {}),
+      callback: (resp) => {
+        if (resp.error || !resp.code) {
+          reject(new Error(resp.error_description || resp.error || 'Authentication cancelled.'));
+          return;
+        }
+        if (!hasGrantedDriveScope(resp)) {
+          reject(new DriveScopeError());
+          return;
+        }
+        void (async () => {
+          try {
+            const exchangeRes = await fetch('/api/auth/exchange', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              body: JSON.stringify({ code: resp.code, clientId }),
+            });
+            const json = (await exchangeRes.json().catch(() => ({}))) as {
+              accessToken?: string;
+              expiresAt?: number;
+              hasRefreshSession?: boolean;
+              error?: string;
+              message?: string;
+            };
+            if (!exchangeRes.ok || !json.accessToken || typeof json.expiresAt !== 'number') {
+              if (exchangeRes.status === 403 && json.error === 'insufficient_scope') {
+                reject(new DriveScopeError(json.message));
+                return;
+              }
+              reject(new Error(json.message || json.error || 'Failed to complete Google sign-in.'));
+              return;
+            }
+            cachedAuthConfig.hasRefreshSession = Boolean(json.hasRefreshSession);
+            resolve({
+              accessToken: json.accessToken,
+              expiresAt: json.expiresAt,
+              hasRefreshSession: Boolean(json.hasRefreshSession),
+            });
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error('Failed to complete Google sign-in.'));
+          }
+        })();
+      },
+      error_callback: (err) => {
+        reject(new Error(err.message || `OAuth error: ${err.type}`));
+      },
+    });
+
+    codeClient.requestCode();
   });
 }
 
@@ -390,7 +623,7 @@ export function authenticate(
   clientId = getConfiguredClientId(),
   prompt: OAuthPrompt = 'select_account',
   hint?: string,
-): Promise<{ accessToken: string; expiresAt: number }> {
+): Promise<{ accessToken: string; expiresAt: number; hasRefreshSession?: boolean }> {
   const check = validateGoogleClientId(clientId);
   if (!check.valid) {
     return Promise.reject(
@@ -401,13 +634,30 @@ export function authenticate(
     );
   }
   if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
+    if (
+      cachedAuthConfig.offlineRefreshEnabled &&
+      typeof window.google.accounts.oauth2.initCodeClient === 'function'
+    ) {
+      return requestCodeWithLoadedGis(check.clientId, prompt, hint);
+    }
     return requestTokenWithLoadedGis(check.clientId, prompt, hint);
   }
-  return ensureGisLoaded().then(() => requestTokenWithLoadedGis(check.clientId, prompt, hint));
+  return ensureGisLoaded()
+    .then(() => fetchAuthServerConfig())
+    .then((cfg) => {
+      if (
+        cfg.offlineRefreshEnabled &&
+        typeof window.google?.accounts?.oauth2?.initCodeClient === 'function'
+      ) {
+        return requestCodeWithLoadedGis(check.clientId, prompt, hint);
+      }
+      return requestTokenWithLoadedGis(check.clientId, prompt, hint);
+    });
 }
 
 export function signOut(accessToken?: string | null): void {
   clearTokenSession();
+  void logoutServerSession();
   if (accessToken && window.google?.accounts?.oauth2) {
     try {
       window.google.accounts.oauth2.revoke(accessToken);

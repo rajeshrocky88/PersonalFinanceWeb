@@ -33,6 +33,7 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
   const syncMeta = useFinanceStore((s) => s.syncMeta);
   const syncNow = useFinanceStore((s) => s.syncNow);
   const connectGoogleDrive = useFinanceStore((s) => s.connectGoogleDrive);
+  const refreshSessionIfNeeded = useFinanceStore((s) => s.refreshSessionIfNeeded);
   const theme = useFinanceStore((s) => s.theme);
   const toggleTheme = useFinanceStore((s) => s.toggleTheme);
   const privacyMode = useFinanceStore((s) => s.privacyMode);
@@ -54,7 +55,15 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
       return (
         <button
           type="button"
-          onClick={() => void connectGoogleDrive()}
+          onClick={() => {
+            void refreshSessionIfNeeded().then((ok) => {
+              if (!ok) {
+                void connectGoogleDrive({
+                  prompt: syncMeta.userEmail ? '' : 'select_account',
+                });
+              }
+            });
+          }}
           className="flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 cursor-pointer"
         >
           <AlertCircle className="h-3.5 w-3.5" />

@@ -10,12 +10,28 @@ export function AppShell() {
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const syncStatus = useFinanceStore((s) => s.syncStatus);
   const syncNow = useFinanceStore((s) => s.syncNow);
+  const refreshSessionIfNeeded = useFinanceStore((s) => s.refreshSessionIfNeeded);
   const togglePrivacyMode = useFinanceStore((s) => s.togglePrivacyMode);
 
   // Reset scroll position when navigating between routes
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [pathname]);
+
+  // Silently refresh Google Drive token when user returns to tab/window after inactivity
+  useEffect(() => {
+    const handleWake = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSessionIfNeeded();
+      }
+    };
+    document.addEventListener('visibilitychange', handleWake);
+    window.addEventListener('focus', handleWake);
+    return () => {
+      document.removeEventListener('visibilitychange', handleWake);
+      window.removeEventListener('focus', handleWake);
+    };
+  }, [refreshSessionIfNeeded]);
 
   // Sync automatically when browser comes back online
   useEffect(() => {

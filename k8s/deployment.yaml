@@ -25,6 +25,10 @@ spec:
         - name: ledgerdrive
           image: ghcr.io/rajeshrocky88/personalfinanceweb:latest
           imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: ledgerdrive-oauth
+                optional: true
           ports:
             - name: http
               containerPort: 8080
