@@ -24,7 +24,7 @@ ENV NODE_ENV=production \
 COPY --from=builder /app/dist ./dist
 COPY server ./server
 
-USER node
+USER 1000:1000
 
 EXPOSE 8080
 

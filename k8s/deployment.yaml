@@ -35,6 +35,8 @@ spec:
               protocol: TCP
           securityContext:
             runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false
             capabilities:
@@ -46,7 +48,7 @@ spec:
               memory: 64Mi
             limits:
               cpu: 200m
-              memory: 128Mi
+              memory: 256Mi
           readinessProbe:
             httpGet:
               path: /healthz
