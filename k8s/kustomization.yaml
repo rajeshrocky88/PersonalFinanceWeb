@@ -6,4 +6,4 @@ resources:
   - service.yaml
 images:
   - name: ghcr.io/rajeshrocky88/personalfinanceweb
-    newTag: sha-56ae401
+    newTag: sha-ec18bdc
