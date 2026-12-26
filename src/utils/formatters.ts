@@ -1,8 +1,21 @@
 import { format, formatDistanceToNow, parseISO } from 'date-fns';
 
+const CURRENCY_LOCALES: Record<string, string> = {
+  INR: 'en-IN',
+  USD: 'en-US',
+  GBP: 'en-GB',
+  EUR: 'en-IE',
+  CAD: 'en-CA',
+  AUD: 'en-AU',
+};
+
+export function getLocaleForCurrency(currency = 'USD'): string {
+  return CURRENCY_LOCALES[currency.toUpperCase()] ?? 'en-US';
+}
+
 export function formatCurrency(amount: number, currency = 'USD', compact = false): string {
   try {
-    return new Intl.NumberFormat('en-US', {
+    return new Intl.NumberFormat(getLocaleForCurrency(currency), {
       style: 'currency',
       currency,
       notation: compact ? 'compact' : 'standard',

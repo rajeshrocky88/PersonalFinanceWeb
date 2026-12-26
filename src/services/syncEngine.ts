@@ -2,9 +2,12 @@ import {
   Account,
   Budget,
   Category,
+  createDefaultProfile,
   createUuid,
   FinanceDatabase,
   MobileTransactionsInbox,
+  ProfilesRegistry,
+  ProfileSummary,
   Transaction,
 } from '@/types/finance';
 import {
@@ -126,6 +129,31 @@ export function mergeFinanceDatabases(
       categoryRules: rules.merged,
     },
     remoteWinsCount,
+  };
+}
+
+/**
+ * Merges two ProfilesRegistry manifests using LWW by profile `id` and `updatedAt`,
+ * guaranteeing at least one non-deleted profile remains.
+ */
+export function mergeProfilesRegistries(
+  local: ProfilesRegistry,
+  remote: ProfilesRegistry,
+): ProfilesRegistry {
+  const { merged } = mergeRecordsLWW(local.profiles, remote.profiles);
+  const hasActive = merged.some((p) => !p.isDeleted);
+  if (hasActive) {
+    return { schemaVersion: '1.0.0', profiles: merged };
+  }
+  if (merged.length > 0) {
+    return {
+      schemaVersion: '1.0.0',
+      profiles: merged.map((p, idx) => (idx === 0 ? { ...p, isDeleted: false } : p)),
+    };
+  }
+  return {
+    schemaVersion: '1.0.0',
+    profiles: [createDefaultProfile()],
   };
 }
 
@@ -432,6 +460,7 @@ export async function syncWithDrive(params: {
   localData: FinanceDatabase;
   accessToken: string;
   syncMeta: DriveSyncMeta;
+  profile?: ProfileSummary;
 }): Promise<{
   data: FinanceDatabase;
   syncMeta: DriveSyncMeta;
@@ -440,14 +469,18 @@ export async function syncWithDrive(params: {
   mobileImportedCount: number;
   mobileInboxDeleted: boolean;
 }> {
-  const { localData, accessToken, syncMeta } = params;
+  const { localData, accessToken, syncMeta, profile } = params;
 
   let fileId = syncMeta.fileId;
   let remoteModifiedTime = syncMeta.lastKnownModifiedTime;
   let isNewFile = false;
 
   if (!fileId) {
-    const found = await findOrCreateDataFile(accessToken, localData);
+    const found = await findOrCreateDataFile(
+      accessToken,
+      localData,
+      profile?.dataFileName,
+    );
     fileId = found.fileId;
     remoteModifiedTime = found.modifiedTime;
     isNewFile = found.isNew;
@@ -456,7 +489,11 @@ export async function syncWithDrive(params: {
       const meta = await getFileMetadata(accessToken, fileId);
       if (meta.trashed) {
         // File was moved to Trash in Google Drive — re-locate or recreate cleanly
-        const found = await findOrCreateDataFile(accessToken, localData);
+        const found = await findOrCreateDataFile(
+          accessToken,
+          localData,
+          profile?.dataFileName,
+        );
         fileId = found.fileId;
         remoteModifiedTime = found.modifiedTime;
         isNewFile = found.isNew;
@@ -466,7 +503,11 @@ export async function syncWithDrive(params: {
     } catch (err) {
       if (err instanceof DriveNotFoundError) {
         // Cached fileId no longer exists (e.g., deleted or switched account) — recover cleanly
-        const found = await findOrCreateDataFile(accessToken, localData);
+        const found = await findOrCreateDataFile(
+          accessToken,
+          localData,
+          profile?.dataFileName,
+        );
         fileId = found.fileId;
         remoteModifiedTime = found.modifiedTime;
         isNewFile = found.isNew;
@@ -495,7 +536,10 @@ export async function syncWithDrive(params: {
   const processedInboxFiles: Array<{ fileId: string; readModifiedTime: string }> = [];
 
   try {
-    const inboxFiles = await findMobileInboxFiles(accessToken);
+    const inboxFiles = await findMobileInboxFiles(
+      accessToken,
+      profile?.mobileInboxFileName,
+    );
     for (const inboxFile of inboxFiles) {
       const inbox = await loadMobileInbox(accessToken, inboxFile.fileId);
       const mobileMerge = mergeMobileTransactions(dataToSave, inbox);
@@ -532,7 +576,17 @@ export async function syncWithDrive(params: {
 
   // Best-effort refresh of lightweight mobile_catalog.json for companion mobile app dropdowns
   try {
-    await saveMobileCatalog(accessToken, dataToSave);
+    await saveMobileCatalog(
+      accessToken,
+      dataToSave,
+      profile
+        ? {
+            catalogFileName: profile.mobileCatalogFileName,
+            profileId: profile.id,
+            profileName: profile.name,
+          }
+        : undefined,
+    );
   } catch (err) {
     console.warn('Could not update mobile_catalog.json:', err);
   }

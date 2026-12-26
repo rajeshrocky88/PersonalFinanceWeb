@@ -5,12 +5,15 @@ import {
   MobileCatalog,
   MobileTransactionsInbox,
   mobileTransactionsInboxSchema,
+  ProfilesRegistry,
+  profilesRegistrySchema,
 } from '@/types/finance';
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_SCOPE = `${DRIVE_FILE_SCOPE} openid email profile`;
 const FOLDER_NAME = 'PersonalFinanceApp';
 const DATA_FILE_NAME = 'finance_data.json';
+export const PROFILES_FILE_NAME = 'profiles.json';
 const BACKUPS_FOLDER_NAME = 'backups';
 export const MOBILE_INBOX_FILE_NAME = 'mobile_transactions.json';
 const MOBILE_INBOX_ALT_NAME = 'mobile_transaction.json';
@@ -807,15 +810,16 @@ async function uploadMultipartJson(
 }
 
 /**
- * Finds `/PersonalFinanceApp/finance_data.json` or creates it with `initialData`.
+ * Finds `/PersonalFinanceApp/<fileName>` (default `finance_data.json`) or creates it with `initialData`.
  */
 export async function findOrCreateDataFile(
   accessToken: string,
   initialData: FinanceDatabase = createEmptyDatabase(),
+  fileName = DATA_FILE_NAME,
 ): Promise<{ fileId: string; modifiedTime: string; isNew: boolean }> {
   const folderId = await ensureFolder(accessToken, FOLDER_NAME);
   const q = encodeURIComponent(
-    `name='${DATA_FILE_NAME}' and '${folderId}' in parents and trashed=false`,
+    `name='${fileName}' and '${folderId}' in parents and trashed=false`,
   );
   const searchRes = await driveFetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)&spaces=drive`,
@@ -834,7 +838,7 @@ export async function findOrCreateDataFile(
     };
   }
 
-  const created = await uploadMultipartJson(accessToken, DATA_FILE_NAME, folderId, initialData);
+  const created = await uploadMultipartJson(accessToken, fileName, folderId, initialData);
   return {
     fileId: created.id,
     modifiedTime: created.modifiedTime,
@@ -891,26 +895,34 @@ export async function saveData(
 export async function createBackupSnapshot(
   accessToken: string,
   data: FinanceDatabase,
+  prefix = 'finance_data',
 ): Promise<{ id: string; name: string }> {
   const rootFolderId = await ensureFolder(accessToken, FOLDER_NAME);
   const backupsFolderId = await ensureFolder(accessToken, BACKUPS_FOLDER_NAME, rootFolderId);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const name = `finance_data_${stamp}.json`;
+  const name = `${prefix}_${stamp}.json`;
   const created = await uploadMultipartJson(accessToken, name, backupsFolderId, data);
   return { id: created.id, name };
 }
 
 /**
- * Finds `/PersonalFinanceApp/mobile_transactions.json` (or `mobile_transaction.json`) if present.
+ * Finds `/PersonalFinanceApp/mobile_transactions.json` (or `mobile_transaction.json`,
+ * or a profile-specific inbox file) if present.
  */
 export async function findMobileInboxFiles(
   accessToken: string,
+  inboxFileName?: string,
 ): Promise<Array<{ fileId: string; name: string; modifiedTime: string }>> {
   const folderId = await findFolder(accessToken, FOLDER_NAME);
   if (!folderId) return [];
 
+  const nameFilter =
+    !inboxFileName || inboxFileName === MOBILE_INBOX_FILE_NAME
+      ? `(name='${MOBILE_INBOX_FILE_NAME}' or name='${MOBILE_INBOX_ALT_NAME}')`
+      : `name='${inboxFileName}'`;
+
   const q = encodeURIComponent(
-    `(name='${MOBILE_INBOX_FILE_NAME}' or name='${MOBILE_INBOX_ALT_NAME}') and '${folderId}' in parents and trashed=false`,
+    `${nameFilter} and '${folderId}' in parents and trashed=false`,
   );
   const res = await driveFetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&spaces=drive`,
@@ -958,18 +970,26 @@ export async function deleteDriveFile(accessToken: string, fileId: string): Prom
 }
 
 /**
- * Publishes a lightweight `/PersonalFinanceApp/mobile_catalog.json` containing
- * active accounts and categories so a companion mobile app can populate dropdowns.
+ * Publishes a lightweight `/PersonalFinanceApp/mobile_catalog.json` (or profile-specific catalog)
+ * containing active accounts and categories so a companion mobile app can populate dropdowns.
  */
 export async function saveMobileCatalog(
   accessToken: string,
   data: FinanceDatabase,
+  options?: {
+    catalogFileName?: string;
+    profileId?: string;
+    profileName?: string;
+  },
 ): Promise<void> {
   const folderId = await ensureFolder(accessToken, FOLDER_NAME);
+  const catalogFileName = options?.catalogFileName || MOBILE_CATALOG_FILE_NAME;
   const catalog: MobileCatalog = {
     schemaVersion: '1.0.0',
     updatedAt: new Date().toISOString(),
     currency: data.metadata.currency || 'USD',
+    ...(options?.profileId ? { profileId: options.profileId } : {}),
+    ...(options?.profileName ? { profileName: options.profileName } : {}),
     accounts: data.accounts
       .filter((a) => !a.isDeleted)
       .map((a) => ({
@@ -991,7 +1011,7 @@ export async function saveMobileCatalog(
   };
 
   const q = encodeURIComponent(
-    `name='${MOBILE_CATALOG_FILE_NAME}' and '${folderId}' in parents and trashed=false`,
+    `name='${catalogFileName}' and '${folderId}' in parents and trashed=false`,
   );
   const searchRes = await driveFetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`,
@@ -1013,6 +1033,96 @@ export async function saveMobileCatalog(
       },
     );
   } else {
-    await uploadMultipartJson(accessToken, MOBILE_CATALOG_FILE_NAME, folderId, catalog);
+    await uploadMultipartJson(accessToken, catalogFileName, folderId, catalog);
   }
+}
+
+/**
+ * Loads `/PersonalFinanceApp/profiles.json` if present.
+ */
+export async function loadProfilesRegistryFromDrive(accessToken: string): Promise<{
+  fileId: string;
+  modifiedTime: string;
+  registry: ProfilesRegistry;
+} | null> {
+  const folderId = await findFolder(accessToken, FOLDER_NAME);
+  if (!folderId) return null;
+
+  const q = encodeURIComponent(
+    `name='${PROFILES_FILE_NAME}' and '${folderId}' in parents and trashed=false`,
+  );
+  const searchRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)&spaces=drive`,
+    accessToken,
+  );
+  const searchJson = (await searchRes.json()) as {
+    files?: Array<{ id: string; modifiedTime: string }>;
+  };
+  const existing = searchJson.files?.[0];
+  if (!existing) return null;
+
+  const mediaRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(existing.id)}?alt=media`,
+    accessToken,
+  );
+  const raw = await mediaRes.json();
+  return {
+    fileId: existing.id,
+    modifiedTime: existing.modifiedTime,
+    registry: profilesRegistrySchema.parse(raw),
+  };
+}
+
+/**
+ * Saves `/PersonalFinanceApp/profiles.json` (creating or updating).
+ */
+export async function saveProfilesRegistryToDrive(
+  accessToken: string,
+  registry: ProfilesRegistry,
+  existingFileId?: string | null,
+): Promise<{ id: string; modifiedTime: string }> {
+  if (existingFileId) {
+    try {
+      const res = await driveFetch(
+        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=media&fields=id,modifiedTime`,
+        accessToken,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(registry, null, 2),
+        },
+      );
+      return (await res.json()) as { id: string; modifiedTime: string };
+    } catch (err) {
+      if (!(err instanceof DriveNotFoundError)) throw err;
+    }
+  }
+
+  const folderId = await ensureFolder(accessToken, FOLDER_NAME);
+  const q = encodeURIComponent(
+    `name='${PROFILES_FILE_NAME}' and '${folderId}' in parents and trashed=false`,
+  );
+  const searchRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`,
+    accessToken,
+  );
+  const searchJson = (await searchRes.json()) as {
+    files?: Array<{ id: string }>;
+  };
+  const foundId = searchJson.files?.[0]?.id;
+
+  if (foundId) {
+    const res = await driveFetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(foundId)}?uploadType=media&fields=id,modifiedTime`,
+      accessToken,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(registry, null, 2),
+      },
+    );
+    return (await res.json()) as { id: string; modifiedTime: string };
+  }
+
+  return uploadMultipartJson(accessToken, PROFILES_FILE_NAME, folderId, registry);
 }

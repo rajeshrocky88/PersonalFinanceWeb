@@ -1,11 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Cloud,
   CloudDownload,
   CloudUpload,
   Globe,
+  Layers,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
@@ -27,6 +29,8 @@ import { DatePicker } from '@/components/ui/DatePicker';
 import { Input, Select } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Money } from '@/components/ui/Money';
+import { CreateProfileModal } from '@/components/profiles/CreateProfileModal';
+import { ProfileManagerModal } from '@/components/profiles/ProfileManagerModal';
 
 export function SettingsPage() {
   const navigate = useNavigate();
@@ -48,6 +52,17 @@ export function SettingsPage() {
   const deleteCategoryRule = useFinanceStore((s) => s.deleteCategoryRule);
   const addRecurringRule = useFinanceStore((s) => s.addRecurringRule);
   const deleteRecurringRule = useFinanceStore((s) => s.deleteRecurringRule);
+  const profilesRegistry = useFinanceStore((s) => s.profilesRegistry);
+  const activeProfileId = useFinanceStore((s) => s.activeProfileId);
+  const switchProfile = useFinanceStore((s) => s.switchProfile);
+
+  const [createProfileOpen, setCreateProfileOpen] = useState(false);
+  const [manageProfilesOpen, setManageProfilesOpen] = useState(false);
+
+  const activeProfiles = useMemo(
+    () => profilesRegistry.profiles.filter((p) => !p.isDeleted),
+    [profilesRegistry.profiles],
+  );
 
   const hasActiveSession = isTokenValid(accessToken, tokenExpiresAt);
 
@@ -218,6 +233,78 @@ export function SettingsPage() {
                 </Button>
               </>
             )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Finance Profiles */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Layers className="h-5 w-5 text-blue-600" />
+            <div>
+              <CardTitle className="text-base">Finance Profiles</CardTitle>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Keep separate ledgers (e.g., US Finances in USD and India Finances in INR) under
+                the same Google account.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setManageProfilesOpen(true)}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              Rename / Manage
+            </Button>
+            <Button size="sm" onClick={() => setCreateProfileOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              New Profile
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {activeProfiles.map((profile) => {
+              const isActive = profile.id === activeProfileId;
+              return (
+                <div
+                  key={profile.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-800"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full"
+                      style={{ backgroundColor: profile.color }}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {profile.name}
+                        </span>
+                        <Badge variant="neutral">{profile.currency}</Badge>
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {profile.dataFileName}
+                      </div>
+                    </div>
+                  </div>
+                  {isActive ? (
+                    <Badge variant="info">Active</Badge>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void switchProfile(profile.id)}
+                    >
+                      Switch
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </CardContent>
       </Card>
@@ -455,6 +542,16 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      <CreateProfileModal
+        open={createProfileOpen}
+        onOpenChange={setCreateProfileOpen}
+      />
+      <ProfileManagerModal
+        open={manageProfilesOpen}
+        onOpenChange={setManageProfilesOpen}
+        onOpenCreate={() => setCreateProfileOpen(true)}
+      />
     </div>
   );
 }

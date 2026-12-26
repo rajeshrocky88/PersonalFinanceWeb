@@ -41,6 +41,14 @@ export function TransactionFormModal({
   const addTransaction = useFinanceStore((s) => s.addTransaction);
   const updateTransaction = useFinanceStore((s) => s.updateTransaction);
   const addTransfer = useFinanceStore((s) => s.addTransfer);
+  const profilesRegistry = useFinanceStore((s) => s.profilesRegistry);
+  const activeProfileId = useFinanceStore((s) => s.activeProfileId);
+  const currency = useFinanceStore((s) => s.data.metadata.currency);
+
+  const activeProfileName = useMemo(() => {
+    const active = profilesRegistry.profiles.filter((p) => !p.isDeleted);
+    return (active.find((p) => p.id === activeProfileId) ?? active[0])?.name || 'Primary';
+  }, [profilesRegistry.profiles, activeProfileId]);
 
   const [type, setType] = useState<TransactionType>('debit');
   const [transferMode, setTransferMode] = useState<'paired' | 'single'>('paired');
@@ -248,8 +256,8 @@ export function TransactionFormModal({
         title={editingTx ? 'Edit Transaction' : 'Add Transaction'}
         description={
           editingTx
-            ? 'Update transaction details, type (Debit, Credit, or Transfer), and metadata.'
-            : 'Log a Debit, Credit, or Transfer transaction.'
+            ? `Update transaction details in ${activeProfileName} (${currency}).`
+            : `Log a Debit, Credit, or Transfer transaction in ${activeProfileName} (${currency}).`
         }
         maxWidthClass="max-w-xl"
       >

@@ -6,8 +6,15 @@ import {
   Budget,
   Category,
   CategoryRule,
+  createDefaultProfile,
+  createDefaultProfilesRegistry,
+  createProfileSummary,
   createUuid,
+  DEFAULT_PROFILE_ID,
   FinanceDatabase,
+  ProfilesRegistry,
+  ProfileSummary,
+  ProfileTemplate,
   RecurringRule,
   Transaction,
 } from '@/types/finance';
@@ -16,17 +23,25 @@ import {
   computeAccountBalanceDelta,
   roundCurrency,
 } from '@/utils/calculations';
-import { createStarterDriveDatabase } from '@/utils/demoData';
+import {
+  createFreshProfileDatabase,
+  createStarterDriveDatabase,
+} from '@/utils/demoData';
 import {
   clearDriveCache,
   clearImportUndoRecord,
+  clearProfileCache,
   DriveSyncMeta,
   EMPTY_DRIVE_SYNC_META,
   getUndoScopeKey,
+  loadActiveProfileId,
   loadCachedDataset,
+  loadCachedProfilesRegistry,
   loadDriveSyncMeta,
   loadImportUndoRecord,
+  saveActiveProfileId,
   saveCachedDataset,
+  saveCachedProfilesRegistry,
   saveDriveSyncMeta,
   saveImportUndoRecord,
 } from '@/services/localCache';
@@ -41,14 +56,20 @@ import {
   getConfiguredClientId,
   isTokenValid,
   loadData,
+  loadProfilesRegistryFromDrive,
   loadTokenSession,
   OAuthPrompt,
   preloadGis,
   refreshAccessTokenSilently,
+  saveProfilesRegistryToDrive,
   saveTokenSession,
   signOut,
 } from '@/services/googleDrive';
-import { mergeFinanceDatabases, syncWithDrive } from '@/services/syncEngine';
+import {
+  mergeFinanceDatabases,
+  mergeProfilesRegistries,
+  syncWithDrive,
+} from '@/services/syncEngine';
 
 export type SyncStatus =
   | 'idle'
@@ -153,7 +174,12 @@ interface FinanceStoreState {
   tokenExpiresAt: number | null;
   syncError: string | null;
 
-  // Import undo metadata (scoped to current Google account)
+  // Multi-profile state
+  profilesRegistry: ProfilesRegistry;
+  activeProfileId: string;
+  isSwitchingProfile: boolean;
+
+  // Import undo metadata (scoped to current Google account & profile)
   lastImportUndoMeta: { batchId: string; addedCount: number; createdAt: string } | null;
 
   // Lifecycle & UI
@@ -163,6 +189,26 @@ interface FinanceStoreState {
   togglePrivacyMode: () => void;
   toggleSidebar: () => void;
   setSelectedMonth: (month: string) => void;
+
+  // Profiles
+  createProfile: (input: {
+    name: string;
+    currency: string;
+    color: string;
+    preset: ProfileTemplate;
+    firstAccount?: {
+      name: string;
+      type: Account['type'];
+      institution: string;
+      balance: number;
+    };
+  }) => Promise<ProfileSummary>;
+  updateProfile: (
+    profileId: string,
+    patch: { name?: string; currency?: string; color?: string },
+  ) => Promise<void>;
+  switchProfile: (profileId: string) => Promise<void>;
+  deleteProfile: (profileId: string) => Promise<boolean>;
 
   // Accounts
   addAccount: (input: Omit<Account, 'id' | 'createdAt' | 'updatedAt' | 'isDeleted'>) => Account;
@@ -249,8 +295,11 @@ function applyThemeClass(theme: 'light' | 'dark') {
 }
 
 export const useFinanceStore = create<FinanceStoreState>((set, get) => {
-  const loadScopedUndoMeta = async (userEmail?: string | null) => {
-    const scopeKey = getUndoScopeKey(userEmail);
+  const loadScopedUndoMeta = async (
+    userEmail?: string | null,
+    profileId?: string | null,
+  ) => {
+    const scopeKey = getUndoScopeKey(userEmail, profileId);
     const rec = await loadImportUndoRecord(scopeKey);
     return rec
       ? {
@@ -259,6 +308,49 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           createdAt: rec.createdAt,
         }
       : null;
+  };
+
+  const getActiveProfileSummary = (
+    registry = get().profilesRegistry,
+    profileId = get().activeProfileId,
+  ): ProfileSummary => {
+    const activeProfiles = registry.profiles.filter((p) => !p.isDeleted);
+    return (
+      activeProfiles.find((p) => p.id === profileId) ??
+      activeProfiles[0] ??
+      createDefaultProfile()
+    );
+  };
+
+  const syncProfilesRegistryWithDrive = async (accessToken: string) => {
+    try {
+      const remote = await loadProfilesRegistryFromDrive(accessToken);
+      const local = get().profilesRegistry;
+      const merged = remote ? mergeProfilesRegistries(local, remote.registry) : local;
+
+      const localJson = JSON.stringify(local.profiles);
+      const remoteJson = remote ? JSON.stringify(remote.registry.profiles) : '';
+      const mergedJson = JSON.stringify(merged.profiles);
+
+      if (!remote || mergedJson !== remoteJson) {
+        await saveProfilesRegistryToDrive(accessToken, merged, remote?.fileId);
+      }
+
+      if (mergedJson !== localJson) {
+        saveCachedProfilesRegistry(merged);
+        const activeList = merged.profiles.filter((p) => !p.isDeleted);
+        const currentActiveId = get().activeProfileId;
+        const nextActiveId = activeList.some((p) => p.id === currentActiveId)
+          ? currentActiveId
+          : (activeList[0]?.id ?? DEFAULT_PROFILE_ID);
+        if (nextActiveId !== currentActiveId) {
+          saveActiveProfileId(nextActiveId);
+        }
+        set({ profilesRegistry: merged, activeProfileId: nextActiveId });
+      }
+    } catch {
+      // Best-effort registry sync — never fail primary data sync
+    }
   };
 
   const scheduleProactiveTokenRefresh = (expiresAt: number | null | undefined) => {
@@ -351,8 +443,8 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           : 'unsaved';
 
     set({ data: stamped, syncMeta: nextMeta, syncStatus: nextSyncStatus });
-    void saveCachedDataset(stamped);
-    void saveDriveSyncMeta(nextMeta);
+    void saveCachedDataset(stamped, state.activeProfileId);
+    void saveDriveSyncMeta(nextMeta, state.activeProfileId);
     scheduleDebouncedSync();
   };
 
@@ -370,6 +462,9 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     accessToken: null,
     tokenExpiresAt: null,
     syncError: null,
+    profilesRegistry: createDefaultProfilesRegistry(),
+    activeProfileId: DEFAULT_PROFILE_ID,
+    isSwitchingProfile: false,
     lastImportUndoMeta: null,
 
     initialize: async () => {
@@ -377,20 +472,46 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       applyThemeClass(get().theme);
       preloadGis();
 
-      let cached = await loadCachedDataset();
+      let registry = loadCachedProfilesRegistry();
+      const storedActiveId = loadActiveProfileId() || DEFAULT_PROFILE_ID;
+      let activeProfileId = storedActiveId;
+
+      if (registry) {
+        const activeProfiles = registry.profiles.filter((p) => !p.isDeleted);
+        if (activeProfiles.length === 0) {
+          registry = null;
+        } else if (!activeProfiles.some((p) => p.id === activeProfileId)) {
+          activeProfileId = activeProfiles[0].id;
+        }
+      }
+
+      let cached = await loadCachedDataset(activeProfileId);
       if (!cached) {
-        cached = createStarterDriveDatabase('USD');
-        await saveCachedDataset(cached);
+        const targetCurrency =
+          registry?.profiles.find((p) => !p.isDeleted && p.id === activeProfileId)?.currency ||
+          'USD';
+        cached = createStarterDriveDatabase(targetCurrency);
+        await saveCachedDataset(cached, activeProfileId);
       } else {
         const hydrated = ensureDriveHasCategories(cached);
         if (hydrated !== cached) {
           cached = hydrated;
-          await saveCachedDataset(cached);
+          await saveCachedDataset(cached, activeProfileId);
         }
       }
 
-      const syncMeta = await loadDriveSyncMeta();
-      const undoMeta = await loadScopedUndoMeta(syncMeta.userEmail);
+      const syncMeta = await loadDriveSyncMeta(activeProfileId);
+      if (!registry) {
+        registry = createDefaultProfilesRegistry(
+          syncMeta.userName?.trim() || 'Primary',
+          cached.metadata.currency || 'USD',
+        );
+        saveCachedProfilesRegistry(registry);
+        activeProfileId = registry.profiles[0].id;
+      }
+      saveActiveProfileId(activeProfileId);
+
+      const undoMeta = await loadScopedUndoMeta(syncMeta.userEmail, activeProfileId);
 
       // Restore non-expired Google OAuth token from storage so reloads
       // retain the active Google sign-in session, or silently refresh if expired.
@@ -431,6 +552,8 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         accessToken: activeAccessToken,
         tokenExpiresAt: activeExpiresAt,
         syncStatus: deriveInitialDriveSyncStatus(syncMeta),
+        profilesRegistry: registry,
+        activeProfileId,
         lastImportUndoMeta: undoMeta,
       });
 
@@ -443,11 +566,311 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     },
 
     setCurrency: (currency) => {
+      const state = get();
+      const now = new Date().toISOString();
+      const nextRegistry: ProfilesRegistry = {
+        ...state.profilesRegistry,
+        profiles: state.profilesRegistry.profiles.map((p) =>
+          p.id === state.activeProfileId
+            ? { ...p, currency, updatedAt: now }
+            : p,
+        ),
+      };
+      saveCachedProfilesRegistry(nextRegistry);
+      set({ profilesRegistry: nextRegistry });
+
       commitMutation((prev) => ({
         ...prev,
         metadata: { ...prev.metadata, currency },
       }));
+
+      if (isTokenValid(state.accessToken, state.tokenExpiresAt) && state.accessToken) {
+        void saveProfilesRegistryToDrive(state.accessToken, nextRegistry).catch(() => {});
+      }
       toast.success(`Display currency set to ${currency}`);
+    },
+
+    createProfile: async (input) => {
+      if (syncDebounceTimer) {
+        clearTimeout(syncDebounceTimer);
+        syncDebounceTimer = null;
+      }
+
+      const stateBefore = get();
+      const validExistingToken =
+        isTokenValid(stateBefore.accessToken, stateBefore.tokenExpiresAt) &&
+        stateBefore.accessToken;
+      if (stateBefore.syncMeta.hasUnsyncedChanges && validExistingToken) {
+        await get().syncNow();
+      }
+
+      const newProfile = createProfileSummary({
+        name: input.name,
+        currency: input.currency,
+        color: input.color,
+      });
+      const freshDb = createFreshProfileDatabase({
+        currency: input.currency,
+        preset: input.preset,
+        firstAccount: input.firstAccount,
+      });
+
+      const current = get();
+      const nextRegistry: ProfilesRegistry = {
+        schemaVersion: '1.0.0',
+        profiles: [...current.profilesRegistry.profiles, newProfile],
+      };
+      saveCachedProfilesRegistry(nextRegistry);
+      saveActiveProfileId(newProfile.id);
+
+      const newMeta: DriveSyncMeta = {
+        fileId: null,
+        lastKnownModifiedTime: null,
+        lastSyncedAt: null,
+        userEmail: current.syncMeta.userEmail ?? null,
+        userName: current.syncMeta.userName ?? null,
+        userPicture: current.syncMeta.userPicture ?? null,
+        hasUnsyncedChanges: true,
+      };
+
+      await saveCachedDataset(freshDb, newProfile.id);
+      await saveDriveSyncMeta(newMeta, newProfile.id);
+
+      set({
+        profilesRegistry: nextRegistry,
+        activeProfileId: newProfile.id,
+        data: freshDb,
+        syncMeta: newMeta,
+        syncStatus: 'unsaved',
+        syncError: null,
+        lastImportUndoMeta: null,
+      });
+
+      const token = await ensureValidAccessToken();
+      if (token) {
+        try {
+          await saveProfilesRegistryToDrive(token, nextRegistry);
+        } catch {
+          // Best-effort save
+        }
+        await get().syncNow();
+      }
+
+      toast.success(`Created profile "${newProfile.name}" (${newProfile.currency})`);
+      return newProfile;
+    },
+
+    updateProfile: async (profileId, patch) => {
+      const trimmedName = patch.name !== undefined ? patch.name.trim() : undefined;
+      if (trimmedName !== undefined && !trimmedName) {
+        toast.error('Profile name cannot be empty');
+        return;
+      }
+
+      const state = get();
+      const existing = state.profilesRegistry.profiles.find(
+        (p) => p.id === profileId && !p.isDeleted,
+      );
+      if (!existing) return;
+
+      const now = new Date().toISOString();
+      const nextRegistry: ProfilesRegistry = {
+        ...state.profilesRegistry,
+        profiles: state.profilesRegistry.profiles.map((p) =>
+          p.id === profileId
+            ? {
+                ...p,
+                name: trimmedName ?? p.name,
+                currency: patch.currency ?? p.currency,
+                color: patch.color ?? p.color,
+                updatedAt: now,
+              }
+            : p,
+        ),
+      };
+
+      saveCachedProfilesRegistry(nextRegistry);
+      set({ profilesRegistry: nextRegistry });
+
+      if (profileId === state.activeProfileId) {
+        if (patch.currency && patch.currency !== state.data.metadata.currency) {
+          commitMutation((prev) => ({
+            ...prev,
+            metadata: { ...prev.metadata, currency: patch.currency! },
+          }));
+        }
+      } else if (patch.currency && patch.currency !== existing.currency) {
+        const cachedOther = await loadCachedDataset(profileId);
+        if (cachedOther) {
+          const updatedOther: FinanceDatabase = {
+            ...cachedOther,
+            metadata: {
+              ...cachedOther.metadata,
+              currency: patch.currency,
+              lastUpdatedAt: now,
+              lastModifiedBy: 'web',
+            },
+          };
+          await saveCachedDataset(updatedOther, profileId);
+          const otherMeta = await loadDriveSyncMeta(profileId);
+          await saveDriveSyncMeta({ ...otherMeta, hasUnsyncedChanges: true }, profileId);
+        }
+      }
+
+      const token = await ensureValidAccessToken();
+      if (token) {
+        void saveProfilesRegistryToDrive(token, nextRegistry).catch(() => {});
+      }
+      toast.success('Profile updated');
+    },
+
+    switchProfile: async (profileId) => {
+      const state = get();
+      if (profileId === state.activeProfileId) return;
+
+      const target = state.profilesRegistry.profiles.find(
+        (p) => p.id === profileId && !p.isDeleted,
+      );
+      if (!target) {
+        toast.error('Profile not found');
+        return;
+      }
+
+      if (syncDebounceTimer) {
+        clearTimeout(syncDebounceTimer);
+        syncDebounceTimer = null;
+      }
+
+      set({ isSwitchingProfile: true });
+      try {
+        const validCurrentToken =
+          isTokenValid(state.accessToken, state.tokenExpiresAt) && state.accessToken;
+        if (state.syncMeta.hasUnsyncedChanges && validCurrentToken) {
+          await get().syncNow();
+        }
+
+        const identitySource = get().syncMeta;
+        let targetData = await loadCachedDataset(profileId);
+        const targetMeta = await loadDriveSyncMeta(profileId);
+
+        const mergedMeta: DriveSyncMeta = {
+          ...targetMeta,
+          userEmail: targetMeta.userEmail ?? identitySource.userEmail ?? null,
+          userName: targetMeta.userName ?? identitySource.userName ?? null,
+          userPicture: targetMeta.userPicture ?? identitySource.userPicture ?? null,
+        };
+
+        if (!targetData) {
+          const starter = createStarterDriveDatabase(target.currency);
+          const token = await ensureValidAccessToken();
+          if (token) {
+            try {
+              const found = await findOrCreateDataFile(
+                token,
+                starter,
+                target.dataFileName,
+              );
+              mergedMeta.fileId = found.fileId;
+              mergedMeta.lastKnownModifiedTime = found.modifiedTime;
+              mergedMeta.lastSyncedAt = new Date().toISOString();
+              mergedMeta.hasUnsyncedChanges = false;
+              targetData = found.isNew
+                ? starter
+                : ensureDriveHasCategories(await loadData(token, found.fileId));
+            } catch {
+              targetData = starter;
+            }
+          } else {
+            targetData = starter;
+          }
+          await saveCachedDataset(targetData, profileId);
+          await saveDriveSyncMeta(mergedMeta, profileId);
+        } else {
+          targetData = ensureDriveHasCategories(targetData);
+          if (
+            mergedMeta.userEmail !== targetMeta.userEmail ||
+            mergedMeta.userName !== targetMeta.userName ||
+            mergedMeta.userPicture !== targetMeta.userPicture
+          ) {
+            await saveDriveSyncMeta(mergedMeta, profileId);
+          }
+        }
+
+        saveActiveProfileId(profileId);
+        const undoMeta = await loadScopedUndoMeta(mergedMeta.userEmail, profileId);
+
+        set({
+          activeProfileId: profileId,
+          data: targetData,
+          syncMeta: mergedMeta,
+          syncStatus: deriveInitialDriveSyncStatus(mergedMeta),
+          syncError: null,
+          lastImportUndoMeta: undoMeta,
+          isSwitchingProfile: false,
+        });
+
+        toast.success(`Switched to "${target.name}" (${target.currency})`);
+
+        if (isTokenValid(get().accessToken, get().tokenExpiresAt)) {
+          void get().syncNow();
+        }
+      } finally {
+        set({ isSwitchingProfile: false });
+      }
+    },
+
+    deleteProfile: async (profileId) => {
+      const state = get();
+      const activeProfiles = state.profilesRegistry.profiles.filter((p) => !p.isDeleted);
+      if (activeProfiles.length <= 1) {
+        toast.error('You must keep at least one profile.');
+        return false;
+      }
+
+      const target = activeProfiles.find((p) => p.id === profileId);
+      if (!target) return false;
+
+      const now = new Date().toISOString();
+      const nextRegistry: ProfilesRegistry = {
+        ...state.profilesRegistry,
+        profiles: state.profilesRegistry.profiles.map((p) =>
+          p.id === profileId ? { ...p, isDeleted: true, updatedAt: now } : p,
+        ),
+      };
+      saveCachedProfilesRegistry(nextRegistry);
+      set({ profilesRegistry: nextRegistry });
+
+      await clearProfileCache(profileId);
+
+      if (profileId === state.activeProfileId) {
+        const nextActive = nextRegistry.profiles.find((p) => !p.isDeleted);
+        if (nextActive) {
+          saveActiveProfileId(nextActive.id);
+          let nextData = await loadCachedDataset(nextActive.id);
+          const nextMeta = await loadDriveSyncMeta(nextActive.id);
+          if (!nextData) {
+            nextData = createStarterDriveDatabase(nextActive.currency);
+            await saveCachedDataset(nextData, nextActive.id);
+          }
+          const undoMeta = await loadScopedUndoMeta(nextMeta.userEmail, nextActive.id);
+          set({
+            activeProfileId: nextActive.id,
+            data: nextData,
+            syncMeta: nextMeta,
+            syncStatus: deriveInitialDriveSyncStatus(nextMeta),
+            syncError: null,
+            lastImportUndoMeta: undoMeta,
+          });
+        }
+      }
+
+      const token = await ensureValidAccessToken();
+      if (token) {
+        void saveProfilesRegistryToDrive(token, nextRegistry).catch(() => {});
+      }
+
+      toast.success(`Profile "${target.name}" removed`);
+      return true;
     },
 
     toggleTheme: () => {
@@ -1279,7 +1702,10 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
     commitCsvImport: async (payload) => {
       const stateBefore = get();
-      const scopeKey = getUndoScopeKey(stateBefore.syncMeta.userEmail);
+      const scopeKey = getUndoScopeKey(
+        stateBefore.syncMeta.userEmail,
+        stateBefore.activeProfileId,
+      );
       const batchId = createUuid();
       const now = new Date().toISOString();
 
@@ -1451,7 +1877,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
     undoLastImport: async () => {
       const state = get();
-      const scopeKey = getUndoScopeKey(state.syncMeta.userEmail);
+      const scopeKey = getUndoScopeKey(state.syncMeta.userEmail, state.activeProfileId);
       const record = await loadImportUndoRecord(scopeKey);
       if (!record) {
         set({ lastImportUndoMeta: null });
@@ -1562,16 +1988,53 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           prevMeta.userEmail && (!profile?.email || prevMeta.userEmail !== profile.email),
         );
 
+        let targetProfileId = isEmailSwitchOrUnverified
+          ? DEFAULT_PROFILE_ID
+          : get().activeProfileId;
+
+        let nextRegistry = isEmailSwitchOrUnverified
+          ? createDefaultProfilesRegistry(profile?.name?.trim() || 'Primary', 'USD')
+          : get().profilesRegistry;
+
+        if (!isEmailSwitchOrUnverified) {
+          // If current default profile is still named 'Primary' and Google profile has a name, keep user's custom name if renamed, else update default label cleanly
+          try {
+            const remoteReg = await loadProfilesRegistryFromDrive(accessToken);
+            if (remoteReg) {
+              nextRegistry = mergeProfilesRegistries(nextRegistry, remoteReg.registry);
+            }
+          } catch {
+            // ignore optional registry read error during connect
+          }
+        } else {
+          try {
+            const remoteReg = await loadProfilesRegistryFromDrive(accessToken);
+            if (remoteReg && remoteReg.registry.profiles.some((p) => !p.isDeleted)) {
+              nextRegistry = remoteReg.registry;
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        const activeProfiles = nextRegistry.profiles.filter((p) => !p.isDeleted);
+        const activeProfile =
+          activeProfiles.find((p) => p.id === targetProfileId) ??
+          activeProfiles[0] ??
+          createDefaultProfile(profile?.name?.trim() || 'Primary', 'USD');
+        targetProfileId = activeProfile.id;
+
         const cachedDrive = isEmailSwitchOrUnverified
           ? null
-          : await loadCachedDataset();
-        const starterDb = createStarterDriveDatabase('USD');
+          : await loadCachedDataset(targetProfileId);
+        const starterDb = createStarterDriveDatabase(activeProfile.currency || 'USD');
         const candidateLocal = cachedDrive ? ensureDriveHasCategories(cachedDrive) : starterDb;
 
         // Create new remote files with clean starter DB if unverified/switched, else candidateLocal
         const found = await findOrCreateDataFile(
           accessToken,
           isEmailSwitchOrUnverified ? starterDb : candidateLocal,
+          activeProfile.dataFileName,
         );
 
         const isFileIdSwitch = Boolean(prevMeta.fileId && prevMeta.fileId !== found.fileId);
@@ -1606,19 +2069,23 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             profile?.picture ?? (isAccountSwitch ? null : prevMeta.userPicture) ?? null,
           hasUnsyncedChanges: shouldPushMerged,
         };
-        await saveDriveSyncMeta(nextMeta);
+        await saveDriveSyncMeta(nextMeta, targetProfileId);
         try {
           localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
         } catch {
           // ignore
         }
-        await saveCachedDataset(nextData);
+        saveCachedProfilesRegistry(nextRegistry);
+        saveActiveProfileId(targetProfileId);
+        await saveCachedDataset(nextData, targetProfileId);
         saveTokenSession({ accessToken, expiresAt, userEmail: resolvedEmail });
         scheduleProactiveTokenRefresh(expiresAt);
-        const undoMeta = await loadScopedUndoMeta(resolvedEmail);
+        const undoMeta = await loadScopedUndoMeta(resolvedEmail, targetProfileId);
 
         set({
           hasCompletedOnboarding: true,
+          profilesRegistry: nextRegistry,
+          activeProfileId: targetProfileId,
           data: nextData,
           accessToken,
           tokenExpiresAt: expiresAt,
@@ -1691,6 +2158,8 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           tokenExpiresAt: null,
           data: createStarterDriveDatabase('USD'),
           syncMeta: { ...EMPTY_DRIVE_SYNC_META },
+          profilesRegistry: createDefaultProfilesRegistry(),
+          activeProfileId: DEFAULT_PROFILE_ID,
           hasCompletedOnboarding: false,
           syncStatus: 'idle',
           syncError: null,
@@ -1744,6 +2213,11 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
         const versionAtStart = mutationVersion;
         const emailAtStart = snapState.syncMeta.userEmail;
+        const profileIdAtStart = snapState.activeProfileId;
+        const profileAtStart = getActiveProfileSummary(
+          snapState.profilesRegistry,
+          profileIdAtStart,
+        );
 
         set({ syncStatus: 'syncing', syncError: null });
         try {
@@ -1753,6 +2227,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               localData: snapState.data,
               accessToken: snapState.accessToken,
               syncMeta: snapState.syncMeta,
+              ...(profileAtStart.id !== DEFAULT_PROFILE_ID ? { profile: profileAtStart } : {}),
             });
           } catch (innerErr) {
             if (innerErr instanceof DriveAuthError) {
@@ -1764,6 +2239,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
                   localData: get().data,
                   accessToken: retriedToken,
                   syncMeta: get().syncMeta,
+                  ...(profileAtStart.id !== DEFAULT_PROFILE_ID ? { profile: profileAtStart } : {}),
                 });
               } else {
                 throw innerErr;
@@ -1773,9 +2249,12 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             }
           }
 
-          // Abort applying stale result if user signed out or switched account mid-flight
+          // Abort applying stale result if user signed out, switched account, or switched profile mid-flight
           const current = get();
-          if (current.syncMeta.userEmail !== emailAtStart) {
+          if (
+            current.syncMeta.userEmail !== emailAtStart ||
+            current.activeProfileId !== profileIdAtStart
+          ) {
             return;
           }
 
@@ -1785,8 +2264,8 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               ...result.syncMeta,
               hasUnsyncedChanges: true,
             };
-            await saveCachedDataset(mergedLive);
-            await saveDriveSyncMeta(pendingMeta);
+            await saveCachedDataset(mergedLive, profileIdAtStart);
+            await saveDriveSyncMeta(pendingMeta, profileIdAtStart);
             set({
               data: mergedLive,
               syncMeta: pendingMeta,
@@ -1799,14 +2278,19 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               ...result.syncMeta,
               hasUnsyncedChanges: false,
             };
-            await saveCachedDataset(result.data);
-            await saveDriveSyncMeta(cleanMeta);
+            await saveCachedDataset(result.data, profileIdAtStart);
+            await saveDriveSyncMeta(cleanMeta, profileIdAtStart);
             set({
               data: result.data,
               syncMeta: cleanMeta,
               syncStatus: 'synced',
               syncError: null,
             });
+          }
+
+          const latestToken = get().accessToken;
+          if (latestToken) {
+            void syncProfilesRegistryWithDrive(latestToken);
           }
 
           if (result.mobileImportedCount && result.mobileImportedCount > 0) {
@@ -1882,8 +2366,8 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           lastSyncedAt: new Date().toISOString(),
           hasUnsyncedChanges: hasPending,
         };
-        await saveCachedDataset(nextData);
-        await saveDriveSyncMeta(nextMeta);
+        await saveCachedDataset(nextData, current.activeProfileId);
+        await saveDriveSyncMeta(nextMeta, current.activeProfileId);
         set({
           data: nextData,
           syncMeta: nextMeta,
@@ -1912,7 +2396,9 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         return;
       }
       try {
-        const res = await createBackupSnapshot(token, get().data);
+        const activeProfile = getActiveProfileSummary();
+        const prefix = activeProfile.dataFileName.replace(/\.json$/i, '');
+        const res = await createBackupSnapshot(token, get().data, prefix);
         toast.success(`Backup saved to Drive: ${res.name}`);
       } catch (err) {
         if (err instanceof DriveAuthError) {

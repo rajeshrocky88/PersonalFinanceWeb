@@ -4,10 +4,13 @@ import {
   Budget,
   Category,
   CategoryRule,
+  createUuid,
   FinanceDatabase,
+  ProfileTemplate,
   RecurringRule,
   Transaction,
 } from '@/types/finance';
+import { roundCurrency } from '@/utils/calculations';
 
 // Deterministic UUIDs for demo data so tests and resets are predictable
 const ACC_IDS = {
@@ -732,6 +735,120 @@ export function createStarterDriveDatabase(currency = 'USD'): FinanceDatabase {
     },
     accounts: [],
     categories: starterCategories,
+    budgets: [],
+    transactions: [],
+    recurringRules: [],
+    categoryRules: [],
+  };
+}
+
+/**
+ * Creates a fresh, isolated FinanceDatabase for a newly created profile
+ * with region-appropriate starter categories and an optional first account.
+ */
+export function createFreshProfileDatabase(options: {
+  currency?: string;
+  preset?: ProfileTemplate;
+  firstAccount?: {
+    name: string;
+    type: Account['type'];
+    institution?: string;
+    balance?: number;
+  };
+}): FinanceDatabase {
+  const currency = options.currency || 'USD';
+  const preset = options.preset ?? 'standard';
+  const nowIso = new Date().toISOString();
+
+  const makeCat = (
+    name: string,
+    budgetGroup: Category['budgetGroup'],
+    type: Category['type'],
+    color: string,
+    icon: string,
+  ): Category => ({
+    id: createUuid(),
+    name,
+    budgetGroup,
+    type,
+    color,
+    icon,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    isDeleted: false,
+  });
+
+  let categories: Category[];
+  if (preset === 'india') {
+    categories = [
+      makeCat('Rent & Housing', 'fixed', 'expense', '#2563EB', 'home'),
+      makeCat('Home / Loan EMI', 'fixed', 'expense', '#4F46E5', 'landmark'),
+      makeCat('Internet & Mobile', 'fixed', 'expense', '#0EA5E9', 'wifi'),
+      makeCat('Insurance', 'fixed', 'expense', '#6366F1', 'shield'),
+      makeCat('Utilities & Electricity', 'fixed', 'expense', '#14B8A6', 'zap'),
+      makeCat('Groceries', 'flexible', 'expense', '#10B981', 'shopping-cart'),
+      makeCat('Dining & UPI', 'flexible', 'expense', '#F59E0B', 'utensils'),
+      makeCat('Shopping', 'flexible', 'expense', '#8B5CF6', 'shopping-bag'),
+      makeCat('Fuel & Commute', 'flexible', 'expense', '#06B6D4', 'car'),
+      makeCat('Health & Medical', 'flexible', 'expense', '#EF4444', 'heart'),
+      makeCat('Investments / SIP', 'fixed', 'expense', '#059669', 'trending-up'),
+      makeCat('Annual Subscriptions', 'non_monthly', 'expense', '#A855F7', 'repeat'),
+      makeCat('Travel', 'non_monthly', 'expense', '#0284C7', 'plane'),
+      makeCat('Salary / Income', 'fixed', 'income', '#10B981', 'briefcase'),
+      makeCat('Interest & Dividends', 'non_monthly', 'income', '#22C55E', 'trending-up'),
+      makeCat('Remittance Received', 'non_monthly', 'income', '#0EA5E9', 'globe'),
+      makeCat('Credit Card Payment', 'fixed', 'transfer', '#64748B', 'arrow-left-right'),
+      makeCat('Balance Adjustment', 'fixed', 'transfer', '#94A3B8', 'arrow-left-right'),
+    ];
+  } else if (preset === 'blank') {
+    categories = [
+      makeCat('General Expense', 'flexible', 'expense', '#64748B', 'tag'),
+      makeCat('Income', 'fixed', 'income', '#10B981', 'briefcase'),
+      makeCat('Transfer', 'fixed', 'transfer', '#0EA5E9', 'arrow-left-right'),
+      makeCat('Balance Adjustment', 'fixed', 'transfer', '#94A3B8', 'arrow-left-right'),
+    ];
+  } else {
+    categories = [
+      makeCat('Rent & Housing', 'fixed', 'expense', '#2563EB', 'home'),
+      makeCat('Internet & Phone', 'fixed', 'expense', '#0EA5E9', 'wifi'),
+      makeCat('Insurance', 'fixed', 'expense', '#6366F1', 'shield'),
+      makeCat('Utilities', 'fixed', 'expense', '#14B8A6', 'zap'),
+      makeCat('Groceries', 'flexible', 'expense', '#10B981', 'shopping-cart'),
+      makeCat('Dining Out', 'flexible', 'expense', '#F59E0B', 'utensils'),
+      makeCat('Shopping', 'flexible', 'expense', '#8B5CF6', 'shopping-bag'),
+      makeCat('Transportation', 'flexible', 'expense', '#06B6D4', 'car'),
+      makeCat('Annual Subscriptions', 'non_monthly', 'expense', '#A855F7', 'repeat'),
+      makeCat('Travel', 'non_monthly', 'expense', '#0284C7', 'plane'),
+      makeCat('Paychecks', 'fixed', 'income', '#10B981', 'briefcase'),
+      makeCat('Credit Card Payment', 'fixed', 'transfer', '#64748B', 'arrow-left-right'),
+      makeCat('Balance Adjustment', 'fixed', 'transfer', '#94A3B8', 'arrow-left-right'),
+    ];
+  }
+
+  const accounts: Account[] = [];
+  const firstAccName = options.firstAccount?.name?.trim();
+  if (firstAccName) {
+    accounts.push({
+      id: createUuid(),
+      name: firstAccName,
+      type: options.firstAccount?.type ?? 'checking',
+      institution: options.firstAccount?.institution?.trim() || '',
+      balance: roundCurrency(Number(options.firstAccount?.balance) || 0),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isDeleted: false,
+    });
+  }
+
+  return {
+    metadata: {
+      schemaVersion: '1.0.0',
+      lastUpdatedAt: nowIso,
+      lastModifiedBy: 'web',
+      currency,
+    },
+    accounts,
+    categories,
     budgets: [],
     transactions: [],
     recurringRules: [],

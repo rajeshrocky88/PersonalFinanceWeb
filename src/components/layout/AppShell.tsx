@@ -12,6 +12,7 @@ export function AppShell() {
   const syncNow = useFinanceStore((s) => s.syncNow);
   const refreshSessionIfNeeded = useFinanceStore((s) => s.refreshSessionIfNeeded);
   const togglePrivacyMode = useFinanceStore((s) => s.togglePrivacyMode);
+  const activeProfileId = useFinanceStore((s) => s.activeProfileId);
 
   // Reset scroll position when navigating between routes
   useEffect(() => {
@@ -87,7 +88,7 @@ export function AppShell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onQuickAdd={() => setQuickAddOpen(true)} />
         <main className="flex-1 p-6">
-          <div className="mx-auto max-w-7xl">
+          <div key={activeProfileId} className="mx-auto max-w-7xl">
             <Outlet />
           </div>
         </main>

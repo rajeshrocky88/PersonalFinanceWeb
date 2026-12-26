@@ -251,6 +251,8 @@ export interface MobileCatalog {
   schemaVersion: '1.0.0';
   updatedAt: string;
   currency: string;
+  profileId?: string;
+  profileName?: string;
   accounts: Array<{
     id: string;
     name: string;
@@ -265,4 +267,92 @@ export interface MobileCatalog {
     color: string;
     icon: string;
   }>;
+}
+
+export const DEFAULT_PROFILE_ID = 'default';
+
+export const PROFILE_COLORS = [
+  '#2563EB',
+  '#10B981',
+  '#F59E0B',
+  '#8B5CF6',
+  '#EC4899',
+  '#06B6D4',
+  '#EF4444',
+  '#6366F1',
+] as const;
+
+export type ProfileTemplate = 'standard' | 'india' | 'blank';
+
+export const profileSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1, 'Profile name is required'),
+  currency: z.string().default('USD'),
+  color: z.string().default('#2563EB'),
+  dataFileName: z.string().min(1),
+  mobileCatalogFileName: z.string().min(1),
+  mobileInboxFileName: z.string().min(1),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type ProfileSummary = z.infer<typeof profileSummarySchema>;
+
+export const profilesRegistrySchema = z.object({
+  schemaVersion: z.string().default('1.0.0'),
+  profiles: z.array(profileSummarySchema).default([]),
+});
+
+export type ProfilesRegistry = z.infer<typeof profilesRegistrySchema>;
+
+export function createDefaultProfile(
+  name = 'Primary',
+  currency = 'USD',
+  color = PROFILE_COLORS[0],
+): ProfileSummary {
+  const now = new Date().toISOString();
+  return {
+    id: DEFAULT_PROFILE_ID,
+    name: name.trim() || 'Primary',
+    currency: currency || 'USD',
+    color,
+    dataFileName: 'finance_data.json',
+    mobileCatalogFileName: 'mobile_catalog.json',
+    mobileInboxFileName: 'mobile_transactions.json',
+    createdAt: now,
+    updatedAt: now,
+    isDeleted: false,
+  };
+}
+
+export function createDefaultProfilesRegistry(
+  name = 'Primary',
+  currency = 'USD',
+): ProfilesRegistry {
+  return {
+    schemaVersion: '1.0.0',
+    profiles: [createDefaultProfile(name, currency)],
+  };
+}
+
+export function createProfileSummary(input: {
+  name: string;
+  currency?: string;
+  color?: string;
+}): ProfileSummary {
+  const now = new Date().toISOString();
+  const id = createUuid();
+  return {
+    id,
+    name: input.name.trim() || 'New Profile',
+    currency: input.currency || 'USD',
+    color: input.color || PROFILE_COLORS[1],
+    dataFileName: `finance_data_${id}.json`,
+    mobileCatalogFileName: `mobile_catalog_${id}.json`,
+    mobileInboxFileName: `mobile_transactions_${id}.json`,
+    createdAt: now,
+    updatedAt: now,
+    isDeleted: false,
+  };
 }

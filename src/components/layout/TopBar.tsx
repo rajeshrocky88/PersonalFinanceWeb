@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -15,6 +16,8 @@ import { useFinanceStore } from '@/store/useFinanceStore';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/utils/cn';
 import { formatRelativeTime } from '@/utils/formatters';
+import { CreateProfileModal } from '@/components/profiles/CreateProfileModal';
+import { ProfileManagerModal } from '@/components/profiles/ProfileManagerModal';
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': 'Dashboard',
@@ -38,6 +41,16 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
   const toggleTheme = useFinanceStore((s) => s.toggleTheme);
   const privacyMode = useFinanceStore((s) => s.privacyMode);
   const togglePrivacyMode = useFinanceStore((s) => s.togglePrivacyMode);
+  const profilesRegistry = useFinanceStore((s) => s.profilesRegistry);
+  const activeProfileId = useFinanceStore((s) => s.activeProfileId);
+
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const activeProfile = useMemo(() => {
+    const active = profilesRegistry.profiles.filter((p) => !p.isDeleted);
+    return active.find((p) => p.id === activeProfileId) ?? active[0];
+  }, [profilesRegistry.profiles, activeProfileId]);
 
   const pageTitle = ROUTE_TITLES[pathname] ?? 'Personal Finance';
 
@@ -111,12 +124,30 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
   };
 
   return (
-    <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 sm:px-6 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
-      <div className="min-w-0 flex-1">
-        <h1 className="truncate font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-          {pageTitle}
-        </h1>
-      </div>
+    <>
+      <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 sm:px-6 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <h1 className="truncate font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {pageTitle}
+          </h1>
+          {activeProfile && (
+            <button
+              type="button"
+              onClick={() => setManagerOpen(true)}
+              title="Manage or switch finance profiles"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: activeProfile.color }}
+              />
+              <span className="max-w-[120px] truncate">{activeProfile.name}</span>
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                {activeProfile.currency}
+              </span>
+            </button>
+          )}
+        </div>
 
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {renderSyncIndicator()}
@@ -184,5 +215,13 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
         </Button>
       </div>
     </header>
+
+    <ProfileManagerModal
+      open={managerOpen}
+      onOpenChange={setManagerOpen}
+      onOpenCreate={() => setCreateOpen(true)}
+    />
+    <CreateProfileModal open={createOpen} onOpenChange={setCreateOpen} />
+  </>
   );
 }
