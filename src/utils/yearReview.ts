@@ -126,7 +126,7 @@ const DINING_CATEGORY_RE =
   /\b(dining|restaurant|restaurants|food\s*&\s*drink|coffee|cafe|fast\s*food|takeout|bars?|eating\s*out|drinks?)\b/i;
 
 const GROCERY_CATEGORY_RE =
-  /\b(grocer|groceries|supermarket|supermarkets|market|produce)\b/i;
+  /\b(grocer|groceries|supermarket|supermarkets|grocery\s*store|farmers?\s*market|produce)\b/i;
 
 const TRAVEL_CATEGORY_RE =
   /\b(travel|hotel|hotels|lodging|vacation|flight|flights|airline|airbnb|resort|trip)\b/i;
@@ -199,13 +199,15 @@ function computeYearIncomeAndSpending(
   for (const tx of data.transactions) {
     if (tx.isDeleted) continue;
     if (tx.date < startDate || tx.date > endDate) continue;
+    if (tx.type === 'transfer') continue;
     const cat = categoryMap.get(tx.categoryId);
-    if (!cat || cat.type === 'transfer' || tx.type === 'transfer') continue;
+    if (cat?.type === 'transfer') continue;
 
     const flow = getTransactionFlowDirection(tx);
-    if (cat.type === 'income') {
+    const effType = cat ? cat.type : flow === 'credit' ? 'income' : 'expense';
+    if (effType === 'income') {
       totalIncome += flow === 'credit' ? tx.amount : -tx.amount;
-    } else if (cat.type === 'expense') {
+    } else if (effType === 'expense') {
       totalSpending += flow === 'debit' ? tx.amount : -tx.amount;
     }
   }
@@ -279,15 +281,17 @@ export function computeYearReview(data: FinanceDatabase, year: number): YearRevi
   for (const tx of data.transactions) {
     if (tx.isDeleted) continue;
     if (tx.date < startDate || tx.date > endDate) continue;
+    if (tx.type === 'transfer') continue;
 
     const cat = categoryMap.get(tx.categoryId);
-    if (!cat || cat.type === 'transfer' || tx.type === 'transfer') continue;
+    if (cat?.type === 'transfer') continue;
 
     totalTransactions++;
     const flow = getTransactionFlowDirection(tx);
     const monthIdx = Math.max(0, Math.min(11, Number(tx.date.slice(5, 7)) - 1));
+    const effectiveCatType = cat ? cat.type : flow === 'credit' ? 'income' : 'expense';
 
-    if (cat.type === 'income') {
+    if (effectiveCatType === 'income') {
       incomeCount++;
       const incDelta = flow === 'credit' ? tx.amount : -tx.amount;
       totalIncome += incDelta;
@@ -295,7 +299,10 @@ export function computeYearReview(data: FinanceDatabase, year: number): YearRevi
       continue;
     }
 
-    if (cat.type !== 'expense') continue;
+    if (effectiveCatType !== 'expense') continue;
+
+    const catId = cat ? cat.id : '__uncategorized__';
+    const catName = cat ? cat.name : 'Uncategorized';
 
     expenseCount++;
     const isDebit = flow === 'debit';
@@ -303,15 +310,17 @@ export function computeYearReview(data: FinanceDatabase, year: number): YearRevi
     totalSpending += spendDelta;
     monthBuckets[monthIdx].spending += spendDelta;
 
-    const mcKey = `${monthBuckets[monthIdx].monthKey}::${cat.id}`;
-    monthCatSpent.set(mcKey, roundCurrency((monthCatSpent.get(mcKey) ?? 0) + spendDelta));
+    if (cat) {
+      const mcKey = `${monthBuckets[monthIdx].monthKey}::${cat.id}`;
+      monthCatSpent.set(mcKey, roundCurrency((monthCatSpent.get(mcKey) ?? 0) + spendDelta));
+    }
 
-    const prevCat = catTotals.get(cat.id) ?? { amount: 0, count: 0 };
+    const prevCat = catTotals.get(catId) ?? { amount: 0, count: 0 };
     prevCat.amount += spendDelta;
     if (isDebit) prevCat.count += 1;
-    catTotals.set(cat.id, prevCat);
+    catTotals.set(catId, prevCat);
 
-    addMerchantEntry(allMerchantMap, tx.merchant, spendDelta, isDebit, cat.name);
+    addMerchantEntry(allMerchantMap, tx.merchant, spendDelta, isDebit, catName);
 
     if (isDebit) {
       uniqueSpendDates.add(tx.date);
@@ -321,7 +330,7 @@ export function computeYearReview(data: FinanceDatabase, year: number): YearRevi
           merchant: tx.merchant,
           amount: roundCurrency(tx.amount),
           date: tx.date,
-          categoryName: cat.name,
+          categoryName: catName,
         };
       }
 
@@ -333,7 +342,6 @@ export function computeYearReview(data: FinanceDatabase, year: number): YearRevi
     }
 
     // Category spotlights
-    const catName = cat.name;
     const hay = `${catName} ${tx.merchant} ${tx.originalStatement}`;
 
     if (DINING_CATEGORY_RE.test(catName)) {
@@ -396,13 +404,13 @@ export function computeYearReview(data: FinanceDatabase, year: number): YearRevi
 
   const topCategories: CategoryReviewStat[] = Array.from(catTotals.entries())
     .map(([categoryId, stats]) => {
-      const cat = categoryMap.get(categoryId)!;
+      const cat = categoryMap.get(categoryId);
       const amount = roundCurrency(stats.amount);
       return {
         categoryId,
-        name: cat.name,
-        color: cat.color,
-        icon: cat.icon,
+        name: cat?.name ?? 'Uncategorized',
+        color: cat?.color ?? '#64748B',
+        icon: cat?.icon ?? 'tag',
         amount,
         percentage: totalSpending > 0 ? roundCurrency((amount / totalSpending) * 100) : 0,
         count: stats.count,

@@ -22,7 +22,7 @@ const txFormSchema = z.object({
   accountId: z.string().min(1, 'Account is required'),
   categoryId: z.string().min(1, 'Category is required'),
   type: z.enum(['debit', 'credit', 'transfer']),
-  amount: z.number().positive('Amount must be greater than 0'),
+  amount: z.number().nonnegative('Amount cannot be negative'),
 });
 
 export function TransactionFormModal({
@@ -109,7 +109,7 @@ export function TransactionFormModal({
       setOwner(editingTx.owner || 'Personal');
       setPending(editingTx.pending);
       setReviewed(editingTx.reviewed);
-      setAutoUpdateBalance(true);
+      setAutoUpdateBalance(editingTx.affectsBalance !== false);
     } else {
       setType('debit');
       setTransferMode(accounts.length >= 2 ? 'paired' : 'single');
@@ -187,6 +187,10 @@ export function TransactionFormModal({
 
     if (!parsed.success) {
       toast.error(parsed.error.issues[0]?.message ?? 'Invalid transaction fields');
+      return;
+    }
+    if (!editingTx && parsed.data.amount <= 0) {
+      toast.error('Amount must be greater than 0');
       return;
     }
 
@@ -378,7 +382,7 @@ export function TransactionFormModal({
                   <Input
                     type="number"
                     step="0.01"
-                    min="0.01"
+                    min={editingTx ? '0' : '0.01'}
                     placeholder="0.00"
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
@@ -407,7 +411,7 @@ export function TransactionFormModal({
                   <Input
                     type="number"
                     step="0.01"
-                    min="0.01"
+                    min={editingTx ? '0' : '0.01'}
                     placeholder="0.00"
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}

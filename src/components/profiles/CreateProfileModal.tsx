@@ -5,10 +5,20 @@ import { useFinanceStore } from '@/store/useFinanceStore';
 import {
   ACCOUNT_TYPES,
   AccountType,
+  isLiabilityAccount,
   PROFILE_COLORS,
   ProfileTemplate,
   SUPPORTED_CURRENCIES,
 } from '@/types/finance';
+
+const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
+  checking: 'Checking',
+  savings: 'Savings',
+  credit_card: 'Credit Card',
+  cash: 'Cash',
+  investment: 'Investment',
+  loan: 'Loan',
+};
 import { formatCurrency } from '@/utils/formatters';
 import { cn } from '@/utils/cn';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
@@ -45,6 +55,7 @@ export function CreateProfileModal({
   onOpenChange: (open: boolean) => void;
 }) {
   const createProfile = useFinanceStore((s) => s.createProfile);
+  const profiles = useFinanceStore((s) => s.profilesRegistry.profiles);
 
   const [name, setName] = useState('');
   const [currency, setCurrency] = useState('INR');
@@ -86,6 +97,13 @@ export function CreateProfileModal({
     const trimmed = name.trim();
     if (!trimmed) {
       toast.error('Please enter a profile name');
+      return;
+    }
+    const duplicate = profiles.some(
+      (p) => !p.isDeleted && p.name.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error(`A profile named "${trimmed}" already exists`);
       return;
     }
     setSubmitting(true);
@@ -257,7 +275,7 @@ export function CreateProfileModal({
                 >
                   {ACCOUNT_TYPES.map((t) => (
                     <option key={t} value={t}>
-                      {t.replace('_', ' ')}
+                      {ACCOUNT_TYPE_LABELS[t]}
                     </option>
                   ))}
                 </Select>
@@ -267,14 +285,23 @@ export function CreateProfileModal({
                   onChange={(e) => setAccInstitution(e.target.value)}
                   placeholder="Institution (e.g., HDFC Bank)"
                 />
-                <Input
-                  aria-label="First account balance"
-                  type="number"
-                  step="0.01"
-                  value={accBalance}
-                  onChange={(e) => setAccBalance(e.target.value)}
-                  placeholder="Opening balance"
-                />
+                <div className="space-y-1">
+                  <Input
+                    aria-label="First account balance"
+                    type="number"
+                    step="0.01"
+                    value={accBalance}
+                    onChange={(e) => setAccBalance(e.target.value)}
+                    placeholder={
+                      isLiabilityAccount(accType) ? 'Amount owed' : 'Opening balance'
+                    }
+                  />
+                  {isLiabilityAccount(accType) && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Enter liability balances as positive amounts owed.
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </div>

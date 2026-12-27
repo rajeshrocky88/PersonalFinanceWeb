@@ -25,7 +25,7 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { useFinanceStore } from '@/store/useFinanceStore';
-import { financeDatabaseSchema } from '@/types/finance';
+import { financeDatabaseSchema, FinanceDatabase } from '@/types/finance';
 import { buildReportTransactionsUrl, computeTimeframeReport, ReportTimeframe } from '@/utils/calculations';
 import {
   exportDatabaseToJson,
@@ -37,6 +37,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
 import { Money } from '@/components/ui/Money';
+import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { CsvImportModal } from '@/components/reports/CsvImportModal';
 
 export function ReportsPage() {
@@ -51,6 +52,10 @@ export function ReportsPage() {
   const [accountFilter, setAccountFilter] = useState('all');
   const [includeTransfers, setIncludeTransfers] = useState(false);
   const [csvImportOpen, setCsvImportOpen] = useState(false);
+  const [pendingJsonRestore, setPendingJsonRestore] = useState<{
+    fileName: string;
+    data: FinanceDatabase;
+  } | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
   const currency = data.metadata.currency;
@@ -121,7 +126,7 @@ export function ReportsPage() {
     try {
       const text = await file.text();
       const parsed = financeDatabaseSchema.parse(JSON.parse(text));
-      importJsonDatabase(parsed, 'merge');
+      setPendingJsonRestore({ fileName: file.name, data: parsed });
     } catch {
       toast.error('Invalid finance_data.json file');
     } finally {
@@ -221,6 +226,7 @@ export function ReportsPage() {
                 rangeLabel: report.rangeLabel,
                 type: 'credit',
                 accountFilter,
+                includeTransfers,
               }),
             )
           }
@@ -250,6 +256,7 @@ export function ReportsPage() {
                 rangeLabel: report.rangeLabel,
                 type: 'debit',
                 accountFilter,
+                includeTransfers,
               }),
             )
           }
@@ -471,6 +478,58 @@ export function ReportsPage() {
       </div>
 
       <CsvImportModal open={csvImportOpen} onOpenChange={setCsvImportOpen} />
+
+      <Dialog
+        open={Boolean(pendingJsonRestore)}
+        onOpenChange={(o) => {
+          if (!o) setPendingJsonRestore(null);
+        }}
+      >
+        <DialogContent
+          title="Restore JSON Backup"
+          description={
+            pendingJsonRestore
+              ? `Choose how to apply "${pendingJsonRestore.fileName}" (${pendingJsonRestore.data.accounts.filter((a) => !a.isDeleted).length} accounts, ${pendingJsonRestore.data.transactions.filter((t) => !t.isDeleted).length} transactions) to this profile.`
+              : undefined
+          }
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300">
+            <p>
+              <strong>Merge</strong> keeps your current records and adds or updates newer items
+              from the backup. <strong>Replace</strong> overwrites the current profile with the
+              backup snapshot.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Button variant="ghost" onClick={() => setPendingJsonRestore(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (pendingJsonRestore) {
+                    importJsonDatabase(pendingJsonRestore.data, 'merge');
+                  }
+                  setPendingJsonRestore(null);
+                }}
+              >
+                Merge Backup
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  if (pendingJsonRestore) {
+                    importJsonDatabase(pendingJsonRestore.data, 'replace');
+                  }
+                  setPendingJsonRestore(null);
+                }}
+              >
+                Replace Profile
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

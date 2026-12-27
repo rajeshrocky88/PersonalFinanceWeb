@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { addMonths, format, parseISO, subMonths } from 'date-fns';
 import { ChevronLeft, ChevronRight, Copy, FolderCog } from 'lucide-react';
@@ -26,18 +26,29 @@ function BudgetCategoryRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(String(item.budgeted));
+  const skipBlurRef = useRef(false);
 
   const commitEdit = () => {
-    const val = Number(draft);
-    if (Number.isFinite(val) && val >= 0) {
-      onSaveLimit(item.category.id, val);
+    const trimmed = draft.trim();
+    if (trimmed !== '') {
+      const val = Number(trimmed);
+      if (Number.isFinite(val) && val >= 0) {
+        onSaveLimit(item.category.id, val);
+      }
+    } else {
+      setDraft(String(item.budgeted));
     }
     setEditing(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') commitEdit();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      skipBlurRef.current = true;
+      commitEdit();
+    }
     if (e.key === 'Escape') {
+      skipBlurRef.current = true;
       setDraft(String(item.budgeted));
       setEditing(false);
     }
@@ -95,7 +106,13 @@ function BudgetCategoryRow({
             min="0"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitEdit}
+            onBlur={() => {
+              if (skipBlurRef.current) {
+                skipBlurRef.current = false;
+                return;
+              }
+              commitEdit();
+            }}
             onKeyDown={handleKeyDown}
             className="h-7 w-24 text-right text-xs"
             autoFocus
@@ -313,7 +330,7 @@ export function BudgetPage() {
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  <div className="hidden grid-cols-12 gap-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 sm:grid">
+                  <div className="hidden grid-cols-12 gap-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 md:grid">
                     <div className="col-span-3">Category</div>
                     <div className="col-span-3">Progress</div>
                     <div className="col-span-2 text-right">Budgeted</div>

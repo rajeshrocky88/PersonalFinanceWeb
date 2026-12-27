@@ -3,7 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { sealRefreshSession, unsealRefreshSession } from './authCrypto.mjs';
+import {
+  decodeJwtPayload,
+  resolveExchangeRefreshSession,
+  sealRefreshSession,
+  unsealRefreshSession,
+} from './authCrypto.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -48,13 +53,26 @@ function parseCookies(header) {
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
   }
   return out;
 }
 
+function isHttpsRequest(req) {
+  const protoHeader = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return protoHeader === 'https' || Boolean(req.socket?.encrypted);
+}
+
 function buildCookieHeader(value, req, maxAge = COOKIE_MAX_AGE_SECONDS) {
-  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
   return `${COOKIE_NAME}=${encodeURIComponent(value)}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
@@ -66,6 +84,8 @@ function applySecurityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
 }
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -132,11 +152,17 @@ async function handleAuthExchange(req, res) {
     grant_type: 'authorization_code',
   });
 
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: params.toString(),
-  });
+  let tokenRes;
+  try {
+    tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+  } catch {
+    sendJson(res, 502, { error: 'upstream_unreachable' });
+    return;
+  }
 
   const tokenJson = await tokenRes.json().catch(() => ({}));
   if (!tokenRes.ok || !tokenJson.access_token) {
@@ -158,19 +184,43 @@ async function handleAuthExchange(req, res) {
     return;
   }
 
+  const idPayload = decodeJwtPayload(tokenJson.id_token);
+  let userSub = typeof idPayload?.sub === 'string' ? idPayload.sub : '';
+  let userEmail = typeof idPayload?.email === 'string' ? idPayload.email : '';
+
+  if (!userSub && !userEmail) {
+    try {
+      const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      if (userRes.ok) {
+        const userJson = await userRes.json().catch(() => null);
+        if (userJson && typeof userJson === 'object') {
+          if (typeof userJson.sub === 'string') userSub = userJson.sub;
+          if (typeof userJson.email === 'string') userEmail = userJson.email;
+        }
+      }
+    } catch {
+      // best-effort identity lookup
+    }
+  }
+
   const existingSession = getValidSessionFromRequest(req);
-  const refreshToken =
-    (typeof tokenJson.refresh_token === 'string' && tokenJson.refresh_token) ||
-    existingSession?.refreshToken ||
-    null;
+  const resolution = resolveExchangeRefreshSession({
+    existingSession,
+    newRefreshToken: tokenJson.refresh_token,
+    userSub,
+    userEmail,
+  });
 
   const extraHeaders = {};
-  if (refreshToken && COOKIE_SECRET) {
-    const sealed = sealRefreshSession(
-      { refreshToken, createdAt: Date.now() },
-      COOKIE_SECRET,
-    );
+  let hasRefreshSession = false;
+  if (resolution.action === 'seal' && resolution.session && COOKIE_SECRET) {
+    const sealed = sealRefreshSession(resolution.session, COOKIE_SECRET);
     extraHeaders['Set-Cookie'] = buildCookieHeader(sealed, req);
+    hasRefreshSession = true;
+  } else if (resolution.action === 'clear') {
+    extraHeaders['Set-Cookie'] = buildClearCookieHeader(req);
   }
 
   const expiresInMs = (Number(tokenJson.expires_in) || 3600) * 1000;
@@ -181,7 +231,7 @@ async function handleAuthExchange(req, res) {
       accessToken: tokenJson.access_token,
       expiresAt: Date.now() + expiresInMs - 30_000,
       scope: tokenJson.scope,
-      hasRefreshSession: Boolean(refreshToken),
+      hasRefreshSession,
     },
     extraHeaders,
   );
@@ -236,7 +286,12 @@ async function handleAuthRefresh(req, res) {
   const extraHeaders = {};
   if (typeof tokenJson.refresh_token === 'string' && tokenJson.refresh_token && COOKIE_SECRET) {
     const sealed = sealRefreshSession(
-      { refreshToken: tokenJson.refresh_token, createdAt: Date.now() },
+      {
+        refreshToken: tokenJson.refresh_token,
+        createdAt: Date.now(),
+        ...(session.userSub ? { userSub: session.userSub } : {}),
+        ...(session.userEmail ? { userEmail: session.userEmail } : {}),
+      },
       COOKIE_SECRET,
     );
     extraHeaders['Set-Cookie'] = buildCookieHeader(sealed, req);
@@ -250,6 +305,7 @@ async function handleAuthRefresh(req, res) {
       accessToken: tokenJson.access_token,
       expiresAt: Date.now() + expiresInMs - 30_000,
       scope: tokenJson.scope,
+      userEmail: session.userEmail ?? null,
     },
     extraHeaders,
   );
@@ -400,6 +456,21 @@ const server = http.createServer(async (req, res) => {
         await handleAuthLogout(req, res);
         return;
       }
+    }
+
+    if (pathname.startsWith('/api/')) {
+      const knownAuthPaths = new Set([
+        '/api/auth/config',
+        '/api/auth/exchange',
+        '/api/auth/refresh',
+        '/api/auth/logout',
+      ]);
+      if (knownAuthPaths.has(pathname)) {
+        sendJson(res, 405, { error: 'method_not_allowed' });
+        return;
+      }
+      sendJson(res, 404, { error: 'not_found' });
+      return;
     }
 
     await handleStatic(req, res, pathname);

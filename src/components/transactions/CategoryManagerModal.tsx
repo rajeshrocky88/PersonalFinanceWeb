@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useFinanceStore } from '@/store/useFinanceStore';
@@ -90,6 +90,13 @@ export function CategoryManagerModal({
     setIconSearch('');
   };
 
+  useEffect(() => {
+    if (!open) {
+      resetForm();
+      setPendingDeleteCat(null);
+    }
+  }, [open]);
+
   const startEdit = (cat: Category) => {
     setEditing(cat);
     setName(cat.name);
@@ -104,6 +111,16 @@ export function CategoryManagerModal({
     const trimmed = name.trim();
     if (!trimmed) {
       toast.error('Category name is required');
+      return;
+    }
+
+    const duplicate = categories.some(
+      (c) =>
+        c.id !== editing?.id &&
+        c.name.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error(`A category named "${trimmed}" already exists`);
       return;
     }
 

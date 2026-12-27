@@ -709,27 +709,27 @@ export function generateDemoDatabase(anchorDate = new Date()): FinanceDatabase {
  * pre-populated with standard Fixed, Flexible, Non-Monthly, Income, and Transfer categories.
  */
 export function createStarterDriveDatabase(currency = 'USD'): FinanceDatabase {
-  const nowIso = new Date().toISOString();
+  const epochIso = '1970-01-01T00:00:00.000Z';
   const starterCategories: Category[] = [
-    { id: '22222222-2222-4222-8222-222222222201', name: 'Rent & Housing', budgetGroup: 'fixed', type: 'expense', color: '#2563EB', icon: 'home', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222202', name: 'Internet & Phone', budgetGroup: 'fixed', type: 'expense', color: '#0EA5E9', icon: 'wifi', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222203', name: 'Insurance', budgetGroup: 'fixed', type: 'expense', color: '#6366F1', icon: 'shield', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222204', name: 'Utilities', budgetGroup: 'fixed', type: 'expense', color: '#14B8A6', icon: 'zap', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222205', name: 'Groceries', budgetGroup: 'flexible', type: 'expense', color: '#10B981', icon: 'shopping-cart', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222206', name: 'Dining Out', budgetGroup: 'flexible', type: 'expense', color: '#F59E0B', icon: 'utensils', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222208', name: 'Shopping', budgetGroup: 'flexible', type: 'expense', color: '#8B5CF6', icon: 'shopping-bag', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222209', name: 'Transportation', budgetGroup: 'flexible', type: 'expense', color: '#06B6D4', icon: 'car', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222211', name: 'Annual Subscriptions', budgetGroup: 'non_monthly', type: 'expense', color: '#A855F7', icon: 'repeat', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222214', name: 'Travel', budgetGroup: 'non_monthly', type: 'expense', color: '#0284C7', icon: 'plane', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222215', name: 'Paychecks', budgetGroup: 'fixed', type: 'income', color: '#10B981', icon: 'briefcase', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222217', name: 'Credit Card Payment', budgetGroup: 'fixed', type: 'transfer', color: '#64748B', icon: 'arrow-left-right', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
-    { id: '22222222-2222-4222-8222-222222222218', name: 'Balance Adjustment', budgetGroup: 'fixed', type: 'transfer', color: '#94A3B8', icon: 'arrow-left-right', createdAt: nowIso, updatedAt: nowIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222201', name: 'Rent & Housing', budgetGroup: 'fixed', type: 'expense', color: '#2563EB', icon: 'home', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222202', name: 'Internet & Phone', budgetGroup: 'fixed', type: 'expense', color: '#0EA5E9', icon: 'wifi', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222203', name: 'Insurance', budgetGroup: 'fixed', type: 'expense', color: '#6366F1', icon: 'shield', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222204', name: 'Utilities', budgetGroup: 'fixed', type: 'expense', color: '#14B8A6', icon: 'zap', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222205', name: 'Groceries', budgetGroup: 'flexible', type: 'expense', color: '#10B981', icon: 'shopping-cart', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222206', name: 'Dining Out', budgetGroup: 'flexible', type: 'expense', color: '#F59E0B', icon: 'utensils', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222208', name: 'Shopping', budgetGroup: 'flexible', type: 'expense', color: '#8B5CF6', icon: 'shopping-bag', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222209', name: 'Transportation', budgetGroup: 'flexible', type: 'expense', color: '#06B6D4', icon: 'car', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222211', name: 'Annual Subscriptions', budgetGroup: 'non_monthly', type: 'expense', color: '#A855F7', icon: 'repeat', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222214', name: 'Travel', budgetGroup: 'non_monthly', type: 'expense', color: '#0284C7', icon: 'plane', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222215', name: 'Paychecks', budgetGroup: 'fixed', type: 'income', color: '#10B981', icon: 'briefcase', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222217', name: 'Credit Card Payment', budgetGroup: 'fixed', type: 'transfer', color: '#64748B', icon: 'arrow-left-right', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
+    { id: '22222222-2222-4222-8222-222222222218', name: 'Balance Adjustment', budgetGroup: 'fixed', type: 'transfer', color: '#94A3B8', icon: 'arrow-left-right', createdAt: epochIso, updatedAt: epochIso, isDeleted: false },
   ];
 
   return {
     metadata: {
       schemaVersion: '1.0.0',
-      lastUpdatedAt: nowIso,
+      lastUpdatedAt: epochIso,
       lastModifiedBy: 'web',
       currency,
     },

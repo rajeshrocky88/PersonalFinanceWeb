@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Upload } from 'lucide-react';
 import { useFinanceStore } from '@/store/useFinanceStore';
 import {
@@ -67,6 +67,19 @@ export function CsvImportModal({
   const [pasteMode, setPasteMode] = useState(false);
   const [isCommitting, setIsCommitting] = useState(false);
 
+  useEffect(() => {
+    if (!open) {
+      setCsvText('');
+      setFileName('');
+      setCategoryResolutions({});
+      setAccountResolutions({});
+      setShowDuplicates(false);
+      setShowErrors(false);
+      setPasteMode(false);
+      setIsCommitting(false);
+    }
+  }, [open]);
+
   const [categoryResolutions, setCategoryResolutions] = useState<
     Record<
       string,
@@ -123,6 +136,7 @@ export function CsvImportModal({
     if (!file) return;
     setFileName(file.name);
     const text = await file.text();
+    e.target.value = '';
     setCsvText(text);
     setCategoryResolutions({});
     setAccountResolutions({});

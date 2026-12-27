@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   CalendarRange,
@@ -99,6 +99,9 @@ export function TransactionsPage() {
   const [reviewFilter, setReviewFilter] = useState<'all' | 'needs_review' | 'pending'>(
     (searchParams.get('status') as 'all' | 'needs_review' | 'pending') ?? 'all',
   );
+  const [includeTransfersInTypeFilter, setIncludeTransfersInTypeFilter] = useState(
+    () => searchParams.get('includeTransfers') === '1',
+  );
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>(
     'date_desc',
   );
@@ -113,7 +116,13 @@ export function TransactionsPage() {
   const [pendingDeleteTx, setPendingDeleteTx] = useState<Transaction | null>(null);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
 
+  const prevSearchParamsRef = useRef(searchParams.toString());
+
   useEffect(() => {
+    const rawParams = searchParams.toString();
+    if (rawParams === prevSearchParamsRef.current) return;
+    prevSearchParamsRef.current = rawParams;
+
     const m = searchParams.get('month');
     const startDate = searchParams.get('startDate');
     const endDate = searchParams.get('endDate');
@@ -122,8 +131,8 @@ export function TransactionsPage() {
     const c = searchParams.get('category');
     const t = searchParams.get('type');
     const st = searchParams.get('status');
+    const incTransfers = searchParams.get('includeTransfers') === '1';
 
-    let changed = false;
     if (startDate && endDate) {
       setDateRange({
         startDate,
@@ -131,31 +140,19 @@ export function TransactionsPage() {
         label: rangeLabel ?? `${startDate} to ${endDate}`,
       });
       setMonthFilter('all');
-      changed = true;
     } else if (m) {
       setMonthFilter(m);
       setDateRange(null);
-      changed = true;
+    } else {
+      setMonthFilter('all');
+      setDateRange(null);
     }
-    if (a) {
-      setAccountFilter(a);
-      changed = true;
-    }
-    if (c) {
-      setCategoryFilter(c);
-      changed = true;
-    }
-    if (t === 'debit' || t === 'credit' || t === 'transfer') {
-      setTypeFilter(t);
-      changed = true;
-    }
-    if (st === 'needs_review' || st === 'pending') {
-      setReviewFilter(st);
-      changed = true;
-    }
-    if (changed) {
-      setPage(1);
-    }
+    setAccountFilter(a ?? 'all');
+    setCategoryFilter(c ?? 'all');
+    setTypeFilter(t === 'debit' || t === 'credit' || t === 'transfer' ? t : 'all');
+    setReviewFilter(st === 'needs_review' || st === 'pending' ? st : 'all');
+    setIncludeTransfersInTypeFilter(incTransfers);
+    setPage(1);
   }, [searchParams]);
 
   const accountMap = useMemo(
@@ -191,7 +188,14 @@ export function TransactionsPage() {
         if (categoryFilter !== 'all' && t.categoryId !== categoryFilter) return false;
         if (typeFilter !== 'all') {
           const effType = getEffectiveTransactionType(t, categoryMap.get(t.categoryId));
-          if (effType !== typeFilter) return false;
+          if (effType !== typeFilter) {
+            const allowTransferMatch =
+              includeTransfersInTypeFilter &&
+              effType === 'transfer' &&
+              (typeFilter === 'credit' || typeFilter === 'debit') &&
+              getTransactionFlowDirection(t) === typeFilter;
+            if (!allowTransferMatch) return false;
+          }
         }
         if (reviewFilter === 'needs_review' && t.reviewed) return false;
         if (reviewFilter === 'pending' && !t.pending) return false;
@@ -224,6 +228,7 @@ export function TransactionsPage() {
     accountFilter,
     categoryFilter,
     typeFilter,
+    includeTransfersInTypeFilter,
     reviewFilter,
     search,
     sortBy,
@@ -275,6 +280,7 @@ export function TransactionsPage() {
     setAccountFilter('all');
     setCategoryFilter('all');
     setTypeFilter('all');
+    setIncludeTransfersInTypeFilter(false);
     setReviewFilter('all');
     setPage(1);
     setSearchParams({});
@@ -442,8 +448,8 @@ export function TransactionsPage() {
             >
               <option value="date_desc">Newest</option>
               <option value="date_asc">Oldest</option>
-              <option value="amount_desc">Largest $</option>
-              <option value="amount_asc">Smallest $</option>
+              <option value="amount_desc">Largest Amount</option>
+              <option value="amount_asc">Smallest Amount</option>
             </Select>
           </div>
         </div>

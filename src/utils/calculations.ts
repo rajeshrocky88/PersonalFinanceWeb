@@ -94,7 +94,11 @@ export function computeCategoryNetSpent(
   startDate: string,
   endDate: string,
   includePending = true,
+  categoryType: Category['type'] = 'expense',
 ): CategoryNetSpentResult {
+  if (categoryType === 'transfer') {
+    return { netSpent: 0, grossDebits: 0, refunds: 0, count: 0 };
+  }
   let grossDebits = 0;
   let refunds = 0;
   let count = 0;
@@ -200,26 +204,30 @@ export function computeMonthlySummary(
     if (tx.isDeleted) continue;
     if (!includePending && tx.pending) continue;
     if (tx.date < startDate || tx.date > endDate) continue;
+    if (tx.type === 'transfer') continue;
 
     const cat = categoryMap.get(tx.categoryId);
-    if (!cat || cat.type === 'transfer' || tx.type === 'transfer') continue;
+    if (cat?.type === 'transfer') continue;
 
     const flow = getTransactionFlowDirection(tx);
-    const entry = catStats.get(cat.id) ?? { debits: 0, credits: 0 };
-    if (flow === 'debit') {
-      entry.debits += tx.amount;
-    } else {
-      entry.credits += tx.amount;
+    if (cat) {
+      const entry = catStats.get(cat.id) ?? { debits: 0, credits: 0 };
+      if (flow === 'debit') {
+        entry.debits += tx.amount;
+      } else {
+        entry.credits += tx.amount;
+      }
+      catStats.set(cat.id, entry);
     }
-    catStats.set(cat.id, entry);
 
-    if (cat.type === 'income') {
+    const effectiveCatType = cat ? cat.type : flow === 'credit' ? 'income' : 'expense';
+    if (effectiveCatType === 'income') {
       if (flow === 'credit') {
         totalIncome += tx.amount;
       } else {
         totalIncome -= tx.amount;
       }
-    } else if (cat.type === 'expense') {
+    } else if (effectiveCatType === 'expense') {
       if (flow === 'debit') {
         totalSpending += tx.amount;
       } else {
@@ -439,14 +447,21 @@ export function computeDailySpendingSeries(
   const end = endOfMonth(start);
   const days = eachDayOfInterval({ start, end });
 
-  const expenseCatIds = new Set(
-    data.categories.filter((c) => !c.isDeleted && c.type === 'expense').map((c) => c.id),
+  const catById = new Map(
+    data.categories.filter((c) => !c.isDeleted).map((c) => [c.id, c]),
   );
 
   const dailyTotals = new Map<string, number>();
   for (const tx of data.transactions) {
-    if (tx.isDeleted || tx.type === 'transfer' || !expenseCatIds.has(tx.categoryId)) continue;
-    const delta = getTransactionFlowDirection(tx) === 'debit' ? tx.amount : -tx.amount;
+    if (tx.isDeleted || tx.type === 'transfer') continue;
+    const cat = catById.get(tx.categoryId);
+    const flow = getTransactionFlowDirection(tx);
+    if (cat) {
+      if (cat.type !== 'expense') continue;
+    } else if (flow !== 'debit') {
+      continue;
+    }
+    const delta = flow === 'debit' ? tx.amount : -tx.amount;
     dailyTotals.set(tx.date, roundCurrency((dailyTotals.get(tx.date) ?? 0) + delta));
   }
 
@@ -602,15 +617,15 @@ export function computeTimeframeReport(
     if (tx.date < startDate || tx.date > endDate) continue;
 
     const cat = categoryMap.get(tx.categoryId);
-    if (!cat) continue;
-    const isTransfer = tx.type === 'transfer' || cat.type === 'transfer';
+    const isTransfer = tx.type === 'transfer' || cat?.type === 'transfer';
     if (!options.includeTransfers && isTransfer) continue;
 
     const flow = getTransactionFlowDirection(tx);
     const mKey = tx.date.slice(0, 7);
     const bucket = monthBuckets.get(mKey);
+    const effectiveCatType = cat ? cat.type : flow === 'credit' ? 'income' : 'expense';
 
-    if (!isTransfer && cat.type === 'income') {
+    if (!isTransfer && effectiveCatType === 'income') {
       const val = flow === 'credit' ? tx.amount : -tx.amount;
       totalIncome += val;
       if (bucket) bucket.income += val;
@@ -629,10 +644,11 @@ export function computeTimeframeReport(
       totalSpending += val;
       if (bucket) bucket.spending += val;
 
-      const prevCat = catTotals.get(cat.id) ?? { amount: 0, count: 0 };
+      const bucketCatId = cat ? cat.id : '__uncategorized__';
+      const prevCat = catTotals.get(bucketCatId) ?? { amount: 0, count: 0 };
       prevCat.amount += val;
       prevCat.count += 1;
-      catTotals.set(cat.id, prevCat);
+      catTotals.set(bucketCatId, prevCat);
     }
   }
 
@@ -693,6 +709,7 @@ export function buildReportTransactionsUrl(params: {
   rangeLabel: string;
   type: 'credit' | 'debit';
   accountFilter: string;
+  includeTransfers?: boolean;
 }): string {
   const query = new URLSearchParams();
   query.set('type', params.type);
@@ -705,6 +722,9 @@ export function buildReportTransactionsUrl(params: {
   }
   if (params.accountFilter !== 'all') {
     query.set('account', params.accountFilter);
+  }
+  if (params.includeTransfers) {
+    query.set('includeTransfers', '1');
   }
   return `/transactions?${query.toString()}`;
 }

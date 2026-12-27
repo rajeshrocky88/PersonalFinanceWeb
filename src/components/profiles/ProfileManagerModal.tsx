@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Pencil, Plus, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { useFinanceStore } from '@/store/useFinanceStore';
 import {
   PROFILE_COLORS,
@@ -49,9 +50,17 @@ export function ProfileManagerModal({
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingId || !editName.trim()) return;
+    const trimmed = editName.trim();
+    if (!editingId || !trimmed) return;
+    const duplicate = activeProfiles.some(
+      (p) => p.id !== editingId && p.name.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error(`A profile named "${trimmed}" already exists`);
+      return;
+    }
     await updateProfile(editingId, {
-      name: editName.trim(),
+      name: trimmed,
       currency: editCurrency,
       color: editColor,
     });

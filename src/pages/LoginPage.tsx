@@ -42,6 +42,7 @@ export function LoginPage() {
   const theme = useFinanceStore((s) => s.theme);
   const toggleTheme = useFinanceStore((s) => s.toggleTheme);
   const connectGoogleDrive = useFinanceStore((s) => s.connectGoogleDrive);
+  const completeOnboarding = useFinanceStore((s) => s.completeOnboarding);
   const accessToken = useFinanceStore((s) => s.accessToken);
   const tokenExpiresAt = useFinanceStore((s) => s.tokenExpiresAt);
   const syncMeta = useFinanceStore((s) => s.syncMeta);
@@ -69,6 +70,7 @@ export function LoginPage() {
   };
 
   const handleOpenApp = () => {
+    completeOnboarding();
     navigate('/', { replace: true });
   };
 

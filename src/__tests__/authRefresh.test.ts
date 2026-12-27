@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { sealRefreshSession, unsealRefreshSession } from '../../server/authCrypto.mjs';
+import {
+  resolveExchangeRefreshSession,
+  sealRefreshSession,
+  unsealRefreshSession,
+} from '../../server/authCrypto.mjs';
 import { FinanceDatabase } from '@/types/finance';
 import { createStarterDriveDatabase } from '@/utils/demoData';
 
@@ -144,5 +148,85 @@ describe('Permanent silent OAuth refresh', () => {
       expect.objectContaining({ accessToken: 'fresh-silent-token' }),
     );
     expect(useFinanceStore.getState().syncStatus).toBe('synced');
+  });
+
+  it('BUG-01: resolveExchangeRefreshSession binds identity and never reuses a different user refresh token', () => {
+    const existingAlice = {
+      refreshToken: 'alice-rt',
+      createdAt: 1735100000000,
+      userSub: 'sub-alice',
+      userEmail: 'alice@example.com',
+    };
+
+    // New refresh token for Alice seals her identity
+    const aliceNew = resolveExchangeRefreshSession({
+      existingSession: null,
+      newRefreshToken: 'alice-rt-2',
+      userSub: 'sub-alice',
+      userEmail: 'Alice@Example.com',
+    });
+    expect(aliceNew.action).toBe('seal');
+    expect(aliceNew.session?.userEmail).toBe('alice@example.com');
+    expect(aliceNew.session?.userSub).toBe('sub-alice');
+
+    // Same user re-exchanging without new refresh_token preserves Alice's refresh token
+    const aliceRepeat = resolveExchangeRefreshSession({
+      existingSession: existingAlice,
+      newRefreshToken: null,
+      userSub: 'sub-alice',
+      userEmail: 'alice@example.com',
+    });
+    expect(aliceRepeat.action).toBe('seal');
+    expect(aliceRepeat.session?.refreshToken).toBe('alice-rt');
+
+    // Different user (Bob) without new refresh_token MUST clear Alice's cookie, never reuse it
+    const bobSwitch = resolveExchangeRefreshSession({
+      existingSession: existingAlice,
+      newRefreshToken: null,
+      userSub: 'sub-bob',
+      userEmail: 'bob@example.com',
+    });
+    expect(bobSwitch).toEqual({ action: 'clear', session: null });
+
+    // Unbound legacy cookie without userSub/userEmail MUST also clear rather than risk cross-user reuse
+    const legacyUnbound = resolveExchangeRefreshSession({
+      existingSession: { refreshToken: 'legacy-rt', createdAt: 1735100000000 },
+      newRefreshToken: null,
+      userSub: 'sub-bob',
+      userEmail: 'bob@example.com',
+    });
+    expect(legacyUnbound).toEqual({ action: 'clear', session: null });
+  });
+
+  it('BUG-01: rejects a silently refreshed token whose userEmail differs from active syncMeta.userEmail', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/auth/refresh') {
+        return new Response(
+          JSON.stringify({
+            accessToken: 'alice-leaked-token',
+            expiresAt: Date.now() + 3600_000,
+            userEmail: 'alice@example.com',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    useFinanceStore.setState({
+      initialized: true,
+      accessToken: null,
+      tokenExpiresAt: null,
+      syncMeta: {
+        ...memSyncMeta,
+        userEmail: 'bob@example.com',
+      } as never,
+    });
+
+    const ok = await useFinanceStore.getState().refreshSessionIfNeeded();
+    expect(ok).toBe(false);
+    expect(useFinanceStore.getState().accessToken).toBeNull();
   });
 });

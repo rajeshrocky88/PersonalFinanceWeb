@@ -43,11 +43,86 @@ export function unsealRefreshSession(token, secret) {
     ) {
       return null;
     }
-    return {
+    const result = {
       refreshToken: parsed.refreshToken,
       createdAt: parsed.createdAt,
     };
+    if (typeof parsed.userSub === 'string' && parsed.userSub) {
+      result.userSub = parsed.userSub;
+    }
+    if (typeof parsed.userEmail === 'string' && parsed.userEmail) {
+      result.userEmail = parsed.userEmail;
+    }
+    return result;
   } catch {
     return null;
   }
+}
+
+export function decodeJwtPayload(jwt) {
+  if (!jwt || typeof jwt !== 'string') return null;
+  const parts = jwt.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const json = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeEmail(email) {
+  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+}
+
+export function resolveExchangeRefreshSession({
+  existingSession,
+  newRefreshToken,
+  userSub,
+  userEmail,
+}) {
+  const cleanSub = typeof userSub === 'string' ? userSub.trim() : '';
+  const cleanEmail = normalizeEmail(userEmail);
+  const identityFields = {
+    ...(cleanSub ? { userSub: cleanSub } : {}),
+    ...(cleanEmail ? { userEmail: cleanEmail } : {}),
+  };
+
+  const cleanNewToken = typeof newRefreshToken === 'string' ? newRefreshToken.trim() : '';
+  if (cleanNewToken) {
+    return {
+      action: 'seal',
+      session: {
+        refreshToken: cleanNewToken,
+        createdAt: Date.now(),
+        ...identityFields,
+      },
+    };
+  }
+
+  if (existingSession?.refreshToken) {
+    const existingSub =
+      typeof existingSession.userSub === 'string' ? existingSession.userSub.trim() : '';
+    const existingEmail = normalizeEmail(existingSession.userEmail);
+
+    const matchesSub = Boolean(cleanSub && existingSub && cleanSub === existingSub);
+    const matchesEmail = Boolean(cleanEmail && existingEmail && cleanEmail === existingEmail);
+
+    if (matchesSub || matchesEmail) {
+      return {
+        action: 'seal',
+        session: {
+          refreshToken: existingSession.refreshToken,
+          createdAt: existingSession.createdAt || Date.now(),
+          ...(cleanSub || existingSub ? { userSub: cleanSub || existingSub } : {}),
+          ...(cleanEmail || existingEmail ? { userEmail: cleanEmail || existingEmail } : {}),
+        },
+      };
+    }
+
+    return { action: 'clear', session: null };
+  }
+
+  return { action: 'none', session: null };
 }

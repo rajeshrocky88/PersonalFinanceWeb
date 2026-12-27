@@ -373,7 +373,11 @@ let cachedAuthConfig: { offlineRefreshEnabled: boolean; hasRefreshSession: boole
   offlineRefreshEnabled: false,
   hasRefreshSession: false,
 };
-let activeRefreshPromise: Promise<{ accessToken: string; expiresAt: number } | null> | null = null;
+let activeRefreshPromise: Promise<{
+  accessToken: string;
+  expiresAt: number;
+  userEmail?: string | null;
+} | null> | null = null;
 
 export async function fetchAuthServerConfig(): Promise<{
   offlineRefreshEnabled: boolean;
@@ -405,6 +409,7 @@ export async function fetchAuthServerConfig(): Promise<{
 export async function refreshAccessTokenSilently(): Promise<{
   accessToken: string;
   expiresAt: number;
+  userEmail?: string | null;
 } | null> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
   if (activeRefreshPromise) return activeRefreshPromise;
@@ -427,6 +432,7 @@ export async function refreshAccessTokenSilently(): Promise<{
       const json = (await res.json()) as {
         accessToken?: string;
         expiresAt?: number;
+        userEmail?: string | null;
       };
       if (typeof json.accessToken !== 'string' || typeof json.expiresAt !== 'number') {
         return null;
@@ -436,6 +442,7 @@ export async function refreshAccessTokenSilently(): Promise<{
       return {
         accessToken: json.accessToken,
         expiresAt: json.expiresAt,
+        userEmail: typeof json.userEmail === 'string' ? json.userEmail : null,
       };
     } catch {
       return null;

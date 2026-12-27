@@ -1,6 +1,6 @@
 import Papa from 'papaparse';
-import { format, isValid, parse } from 'date-fns';
-import { CategoryRule, FinanceDatabase } from '@/types/finance';
+import { format, isValid, parse, parseISO } from 'date-fns';
+import { CategoryRule, FinanceDatabase, getTransactionFlowDirection } from '@/types/finance';
 import { roundCurrency } from '@/utils/calculations';
 
 export const CANONICAL_CSV_COLUMNS = [
@@ -145,9 +145,10 @@ export function parseSignedAmount(
   if (isNegativeParen) num = -Math.abs(num);
   if (invertSigns) num = -num;
 
+  const isNeg = num < 0 || Object.is(num, -0);
   return {
     amount: roundCurrency(Math.abs(num)),
-    type: num >= 0 ? 'credit' : 'debit',
+    type: isNeg ? 'debit' : 'credit',
   };
 }
 
@@ -160,6 +161,7 @@ export function parseBooleanField(input: string | boolean | null | undefined): b
 export function buildCompositeDedupKey(params: {
   date: string;
   amount: number;
+  type?: 'debit' | 'credit';
   accountName: string;
   merchant: string;
   originalStatement: string;
@@ -167,6 +169,7 @@ export function buildCompositeDedupKey(params: {
   return [
     params.date.trim(),
     roundCurrency(Math.abs(params.amount)).toFixed(2),
+    params.type ?? '',
     params.accountName.trim().toLowerCase(),
     params.merchant.trim().toLowerCase(),
     params.originalStatement.trim().toLowerCase(),
@@ -268,6 +271,7 @@ export function analyzeCsvImport(
       buildCompositeDedupKey({
         date: tx.date,
         amount: tx.amount,
+        type: getTransactionFlowDirection(tx),
         accountName: accName,
         merchant: tx.merchant,
         originalStatement: tx.originalStatement,
@@ -328,7 +332,7 @@ export function analyzeCsvImport(
 
     const rawId = getCell(rawRow, 'Id');
     const useExternalId = Boolean(rawId) && !isScientificNotation(rawId);
-    const externalId = rawId ? rawId : null;
+    const externalId = useExternalId ? rawId : null;
     const effectiveAccountName =
       options.accountNameOverrides?.[accountName] ??
       options.accountNameOverrides?.[accountName.trim()] ??
@@ -336,6 +340,7 @@ export function analyzeCsvImport(
     const compositeKey = buildCompositeDedupKey({
       date,
       amount: amountParsed.amount,
+      type: amountParsed.type,
       accountName: effectiveAccountName,
       merchant,
       originalStatement,
@@ -364,6 +369,19 @@ export function analyzeCsvImport(
     const reviewedAtRaw = getCell(rawRow, 'Reviewed At');
     const reviewedByRaw = getCell(rawRow, 'Reviewed By');
 
+    let normalizedReviewedAt: string | null = null;
+    if (reviewedAtRaw) {
+      const parsedIso = parseISO(reviewedAtRaw);
+      if (isValid(parsedIso)) {
+        normalizedReviewedAt = parsedIso.toISOString();
+      } else {
+        const flexDate = parseFlexibleDate(reviewedAtRaw);
+        normalizedReviewedAt = flexDate ? `${flexDate}T12:00:00.000Z` : null;
+      }
+    } else if (reviewed) {
+      normalizedReviewedAt = new Date().toISOString();
+    }
+
     const parsedRow: ParsedCsvRow = {
       rowIndex,
       date,
@@ -377,7 +395,7 @@ export function analyzeCsvImport(
       tags,
       owner: getCell(rawRow, 'Owner') || 'Personal',
       reviewed,
-      reviewedAt: reviewedAtRaw ? reviewedAtRaw : reviewed ? new Date().toISOString() : null,
+      reviewedAt: normalizedReviewedAt,
       reviewedBy: reviewedByRaw || (reviewed ? 'Import' : null),
       pending: parseBooleanField(getCell(rawRow, 'Pending')),
       externalId,

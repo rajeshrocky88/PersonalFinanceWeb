@@ -443,7 +443,7 @@ export function DashboardPage() {
                     </strong>
                   </div>
                   <div className="flex justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
-                    <span className="text-slate-500">Dollar Difference</span>
+                    <span className="text-slate-500">Difference</span>
                     <strong
                       className={
                         isLowerSpend

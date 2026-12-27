@@ -32,6 +32,7 @@ export function AccountFormModal({
   onOpenChange: (open: boolean) => void;
   editingAccount?: Account | null;
 }) {
+  const rawAccounts = useFinanceStore((s) => s.data.accounts);
   const addAccount = useFinanceStore((s) => s.addAccount);
   const updateAccount = useFinanceStore((s) => s.updateAccount);
 
@@ -66,6 +67,17 @@ export function AccountFormModal({
 
     if (!parsed.success) {
       toast.error(parsed.error.issues[0]?.message ?? 'Invalid account data');
+      return;
+    }
+
+    const duplicate = rawAccounts.some(
+      (a) =>
+        !a.isDeleted &&
+        a.id !== editingAccount?.id &&
+        a.name.trim().toLowerCase() === parsed.data.name.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error(`An account named "${parsed.data.name}" already exists`);
       return;
     }
 

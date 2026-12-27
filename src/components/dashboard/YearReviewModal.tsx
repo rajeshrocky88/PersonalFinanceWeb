@@ -261,7 +261,10 @@ function buildStorySlides(review: YearReviewData): StorySlide[] {
       title: review.groceries.topStore
         ? `${review.groceries.topStore.merchant} was your go-to market`
         : 'Grocery Runs',
-      subtitle: `${review.groceries.tripCount} grocery trips averaging `,
+      subtitle:
+        review.groceries.tripCount > 0
+          ? `${review.groceries.tripCount} grocery trips averaging `
+          : 'Grocery spending summary for the year.',
       gradient: 'from-emerald-600 via-teal-700 to-cyan-900',
       icon: <ShoppingCart className="h-5 w-5 text-emerald-200" />,
       render: (r) => (

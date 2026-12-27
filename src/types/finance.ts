@@ -109,6 +109,7 @@ export const transactionSchema = z.object({
   transferDirection: z.enum(FLOW_DIRECTIONS).nullable().optional(),
   transferGroupId: z.string().nullable().optional(),
   importBatchId: z.string().nullable().optional(),
+  affectsBalance: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   isDeleted: z.boolean().default(false),

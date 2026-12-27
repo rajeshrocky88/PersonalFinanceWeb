@@ -98,6 +98,18 @@ export function SettingsPage() {
   const activeCategoryRules = (data.categoryRules ?? []).filter((r) => !r.isDeleted);
   const activeRecurringRules = (data.recurringRules ?? []).filter((r) => !r.isDeleted);
 
+  const effectiveRuleCategoryId = activeCategories.some((c) => c.id === ruleCategoryId)
+    ? ruleCategoryId
+    : (activeCategories[0]?.id ?? '');
+  const effectiveRecAccountId = activeAccounts.some((a) => a.id === recAccountId)
+    ? recAccountId
+    : (activeAccounts[0]?.id ?? '');
+  const effectiveRecCategoryId = activeCategories.some((c) => c.id === recCategoryId)
+    ? recCategoryId
+    : (activeCategories.find((c) => c.type === 'expense')?.id ??
+      activeCategories[0]?.id ??
+      '');
+
   const handleSignOut = async () => {
     await disconnectGoogleDrive(true);
     navigate('/login');
@@ -105,12 +117,15 @@ export function SettingsPage() {
 
   const handleAddRule = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rulePattern.trim() || !ruleCategoryId) return;
+    if (!rulePattern.trim() || !effectiveRuleCategoryId) {
+      toast.error('Enter a match pattern and select a valid category');
+      return;
+    }
     addCategoryRule({
       pattern: rulePattern.trim(),
       matchField: 'both',
       cleanMerchant: ruleCleanMerchant.trim() || undefined,
-      categoryId: ruleCategoryId,
+      categoryId: effectiveRuleCategoryId,
       isActive: true,
     });
     setRulePattern('');
@@ -119,6 +134,14 @@ export function SettingsPage() {
 
   const handleAddRecurring = (e: React.FormEvent) => {
     e.preventDefault();
+    if (activeAccounts.length === 0 || !effectiveRecAccountId) {
+      toast.error('Create an account first before adding a recurring rule');
+      return;
+    }
+    if (!effectiveRecCategoryId) {
+      toast.error('Create or select a category first');
+      return;
+    }
     const amt = Number(recAmount);
     if (!recMerchant.trim() || !Number.isFinite(amt) || amt <= 0) {
       toast.error('Enter a valid merchant and amount');
@@ -129,8 +152,8 @@ export function SettingsPage() {
       amount: amt,
       type: recType,
       transferDirection: recType === 'transfer' ? 'debit' : null,
-      accountId: recAccountId || activeAccounts[0]?.id || '',
-      categoryId: recCategoryId || activeCategories[0]?.id || '',
+      accountId: effectiveRecAccountId,
+      categoryId: effectiveRecCategoryId,
       frequency: recFreq,
       nextDueDate: recNextDate,
       notes: '',
@@ -362,7 +385,7 @@ export function SettingsPage() {
             />
             <Select
               aria-label="Rule category"
-              value={ruleCategoryId}
+              value={effectiveRuleCategoryId}
               onChange={(e) => setRuleCategoryId(e.target.value)}
             >
               {activeCategories.map((c) => (
@@ -446,7 +469,7 @@ export function SettingsPage() {
             </Select>
             <Select
               aria-label="Recurring category"
-              value={recCategoryId}
+              value={effectiveRecCategoryId}
               onChange={(e) => {
                 const nextId = e.target.value;
                 setRecCategoryId(nextId);
@@ -484,14 +507,18 @@ export function SettingsPage() {
             />
             <Select
               aria-label="Recurring account"
-              value={recAccountId}
+              value={effectiveRecAccountId}
               onChange={(e) => setRecAccountId(e.target.value)}
             >
-              {activeAccounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
+              {activeAccounts.length === 0 ? (
+                <option value="">No accounts yet</option>
+              ) : (
+                activeAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))
+              )}
             </Select>
             <Button type="submit" size="sm">
               <Plus className="h-4 w-4" />
