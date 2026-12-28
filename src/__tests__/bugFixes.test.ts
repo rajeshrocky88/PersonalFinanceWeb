@@ -42,6 +42,12 @@ vi.mock('@/services/localCache', async (importOriginal) => {
     saveDriveSyncMeta: vi.fn(async (meta: Record<string, unknown>) => {
       memSyncMeta = { ...meta };
     }),
+    saveProfileStateAtomic: vi.fn(
+      async (data: FinanceDatabase, meta: Record<string, unknown>) => {
+        memDataset = structuredClone(data);
+        memSyncMeta = { ...meta };
+      },
+    ),
     saveImportUndoRecord: vi.fn(async (record: { scopeKey: string }) => {
       memUndoRecords.set(record.scopeKey, structuredClone(record));
     }),

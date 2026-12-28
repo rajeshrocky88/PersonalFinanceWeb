@@ -8,6 +8,17 @@ import {
 } from '@/types/finance';
 import { CANONICAL_CSV_COLUMNS } from '@/utils/csvImporter';
 
+const FORMULA_TRIGGER_RE = /^[\s]*[=+\-@\t\r]/;
+
+/**
+ * Protects untrusted text cells against spreadsheet formula injection (OWASP CSV Injection)
+ * while keeping numeric columns (Amount) untouched.
+ */
+export function sanitizeCsvFormulaCell(value: string): string {
+  if (!value) return value;
+  return FORMULA_TRIGGER_RE.test(value) ? `'${value}` : value;
+}
+
 export function exportTransactionsToCsv(
   transactions: Transaction[],
   accounts: Account[],
@@ -24,19 +35,19 @@ export function exportTransactionsToCsv(
       const signedAmount = flow === 'credit' ? tx.amount : -tx.amount;
       return {
         Date: tx.date,
-        Merchant: tx.merchant,
-        Category: categoryMap.get(tx.categoryId) ?? 'Uncategorized',
-        Account: accountMap.get(tx.accountId) ?? 'Unknown Account',
-        'Original Statement': tx.originalStatement,
-        Notes: tx.notes,
+        Merchant: sanitizeCsvFormulaCell(tx.merchant),
+        Category: sanitizeCsvFormulaCell(categoryMap.get(tx.categoryId) ?? 'Uncategorized'),
+        Account: sanitizeCsvFormulaCell(accountMap.get(tx.accountId) ?? 'Unknown Account'),
+        'Original Statement': sanitizeCsvFormulaCell(tx.originalStatement),
+        Notes: sanitizeCsvFormulaCell(tx.notes),
         Amount: signedAmount.toFixed(2),
-        Tags: tx.tags.join(', '),
-        Owner: tx.owner,
+        Tags: sanitizeCsvFormulaCell(tx.tags.join(', ')),
+        Owner: sanitizeCsvFormulaCell(tx.owner),
         Reviewed: tx.reviewed ? 'TRUE' : 'FALSE',
         'Reviewed At': tx.reviewedAt ?? '',
-        'Reviewed By': tx.reviewedBy ?? '',
+        'Reviewed By': sanitizeCsvFormulaCell(tx.reviewedBy ?? ''),
         Pending: tx.pending ? 'TRUE' : 'FALSE',
-        Id: tx.externalId ?? tx.id,
+        Id: sanitizeCsvFormulaCell(tx.externalId ?? tx.id),
       };
     });
 

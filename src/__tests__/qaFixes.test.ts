@@ -46,6 +46,17 @@ vi.mock('@/services/localCache', async (importOriginal) => {
     saveDriveSyncMeta: vi.fn(async (meta: Record<string, unknown>, profileId?: string | null) => {
       memSyncMetas.set(actual.getProfileStorageKey(profileId), { ...meta });
     }),
+    saveProfileStateAtomic: vi.fn(
+      async (
+        data: FinanceDatabase,
+        meta: Record<string, unknown>,
+        profileId?: string | null,
+      ) => {
+        const key = actual.getProfileStorageKey(profileId);
+        memDatasets.set(key, structuredClone(data));
+        memSyncMetas.set(key, { ...meta });
+      },
+    ),
     clearProfileCache: vi.fn(async (profileId: string) => {
       const k = actual.getProfileStorageKey(profileId);
       memDatasets.delete(k);

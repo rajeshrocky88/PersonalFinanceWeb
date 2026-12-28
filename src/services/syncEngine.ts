@@ -5,6 +5,7 @@ import {
   createDefaultProfile,
   createUuid,
   FinanceDatabase,
+  MobileTransactionItem,
   MobileTransactionsInbox,
   ProfilesRegistry,
   ProfileSummary,
@@ -12,6 +13,7 @@ import {
 } from '@/types/finance';
 import {
   deleteDriveFile,
+  DriveConflictError,
   DriveNotFoundError,
   findMobileInboxFiles,
   findOrCreateDataFile,
@@ -24,14 +26,55 @@ import {
 import { DriveSyncMeta } from '@/services/localCache';
 import { computeAccountBalanceDelta, roundCurrency } from '@/utils/calculations';
 
+export function parseTimestampMs(ts: string | null | undefined): number {
+  if (!ts || typeof ts !== 'string') return Number.NEGATIVE_INFINITY;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+}
+
+function canonicalSerialize(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalSerialize(v)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalSerialize(obj[k])}`).join(',')}}`;
+}
+
 /**
- * Deterministic record-level Last-Write-Wins (LWW) merge by `id` comparing `updatedAt`.
+ * Compares two timestamped records deterministically and order-independently:
+ * 1) Parsed UTC instant (`updatedAt`),
+ * 2) On equal instant, tombstones (`isDeleted: true`) win over active records,
+ * 3) Deterministic canonical serialization tie-breaker so `merge(A,B) === merge(B,A)`.
+ */
+function shouldIncomingWin<T extends { id: string; updatedAt: string; isDeleted?: boolean }>(
+  current: T,
+  incoming: T,
+): boolean {
+  const curMs = parseTimestampMs(current.updatedAt);
+  const incMs = parseTimestampMs(incoming.updatedAt);
+  if (incMs !== curMs) {
+    return incMs > curMs;
+  }
+  const curDel = Boolean(current.isDeleted);
+  const incDel = Boolean(incoming.isDeleted);
+  if (incDel !== curDel) {
+    return incDel;
+  }
+  return canonicalSerialize(incoming) > canonicalSerialize(current);
+}
+
+/**
+ * Deterministic record-level Last-Write-Wins (LWW) merge by `id` comparing parsed `updatedAt` instants.
  * Preserves `isDeleted: true` tombstones so deletions propagate across web & mobile.
  */
-export function mergeRecordsLWW<T extends { id: string; updatedAt: string }>(
+export function mergeRecordsLWW<T extends { id: string; updatedAt: string; isDeleted?: boolean }>(
   local: T[],
   remote: T[],
-): { merged: T[]; remoteWinsCount: number } {
+): { merged: T[]; remoteWinsCount: number; sources: Map<string, 'local' | 'remote'> } {
   const map = new Map<string, { item: T; source: 'local' | 'remote' }>();
   let remoteWinsCount = 0;
 
@@ -44,21 +87,29 @@ export function mergeRecordsLWW<T extends { id: string; updatedAt: string }>(
     if (!existing) {
       map.set(rItem.id, { item: rItem, source: 'remote' });
       remoteWinsCount++;
-    } else if (rItem.updatedAt > existing.item.updatedAt) {
+    } else if (shouldIncomingWin(existing.item, rItem)) {
       map.set(rItem.id, { item: rItem, source: 'remote' });
       remoteWinsCount++;
     }
   }
 
+  const sources = new Map<string, 'local' | 'remote'>();
+  const merged: T[] = [];
+  for (const [id, entry] of map.entries()) {
+    sources.set(id, entry.source);
+    merged.push(entry.item);
+  }
+
   return {
-    merged: Array.from(map.values()).map((entry) => entry.item),
+    merged,
     remoteWinsCount,
+    sources,
   };
 }
 
 /**
  * Merges budgets by `id` first, then deduplicates active records sharing `(categoryId, month)`
- * by keeping the newest `updatedAt` and tombstoning the older duplicate.
+ * by keeping the newest parsed `updatedAt` instant and tombstoning the older duplicate.
  */
 export function mergeBudgetsLWW(
   local: Budget[],
@@ -77,7 +128,7 @@ export function mergeBudgetsLWW(
     const existing = activeByKey.get(key);
     if (!existing) {
       activeByKey.set(key, b);
-    } else if (b.updatedAt > existing.updatedAt) {
+    } else if (shouldIncomingWin(existing, b)) {
       result.push({ ...existing, isDeleted: true });
       activeByKey.set(key, b);
     } else {
@@ -89,8 +140,27 @@ export function mergeBudgetsLWW(
   return { merged: result, remoteWinsCount };
 }
 
+function computeAccountPostedDeltaSum(
+  accountType: Account['type'],
+  transactions: Transaction[],
+  accountId: string,
+): number {
+  let total = 0;
+  for (const t of transactions) {
+    if (t.isDeleted || t.accountId !== accountId || t.affectsBalance === false) continue;
+    total += computeAccountBalanceDelta(
+      accountType,
+      t.type,
+      t.amount,
+      t.transferDirection,
+    );
+  }
+  return roundCurrency(total);
+}
+
 /**
- * Merges two full FinanceDatabase snapshots without losing non-conflicting records.
+ * Merges two full FinanceDatabase snapshots without losing non-conflicting records,
+ * and reconciles account balances deterministically across merged transactions.
  */
 export function mergeFinanceDatabases(
   local: FinanceDatabase,
@@ -111,7 +181,37 @@ export function mergeFinanceDatabases(
     rec.remoteWinsCount +
     rules.remoteWinsCount;
 
-  const useRemoteMeta = remote.metadata.lastUpdatedAt > local.metadata.lastUpdatedAt;
+  const reconciledAccounts = acc.merged.map((account) => {
+    if (account.isDeleted) return account;
+    const mergedPostedSum = computeAccountPostedDeltaSum(
+      account.type,
+      tx.merged,
+      account.id,
+    );
+    if (account.openingBalance !== undefined) {
+      const recomputedBalance = roundCurrency(account.openingBalance + mergedPostedSum);
+      if (recomputedBalance === account.balance) return account;
+      return { ...account, balance: recomputedBalance };
+    }
+    const winnerSource = acc.sources.get(account.id) ?? 'local';
+    const winnerTxs =
+      winnerSource === 'remote' ? remote.transactions : local.transactions;
+    const winnerPostedSum = computeAccountPostedDeltaSum(
+      account.type,
+      winnerTxs,
+      account.id,
+    );
+    const deltaAdjustment = roundCurrency(mergedPostedSum - winnerPostedSum);
+    if (deltaAdjustment === 0) return account;
+    return {
+      ...account,
+      balance: roundCurrency(account.balance + deltaAdjustment),
+    };
+  });
+
+  const localMetaMs = parseTimestampMs(local.metadata.lastUpdatedAt);
+  const remoteMetaMs = parseTimestampMs(remote.metadata.lastUpdatedAt);
+  const useRemoteMeta = remoteMetaMs > localMetaMs;
 
   return {
     merged: {
@@ -121,7 +221,7 @@ export function mergeFinanceDatabases(
         lastModifiedBy: 'web',
         currency: useRemoteMeta ? remote.metadata.currency : local.metadata.currency,
       },
-      accounts: acc.merged,
+      accounts: reconciledAccounts,
       categories: cat.merged,
       budgets: bud.merged,
       transactions: tx.merged,
@@ -166,15 +266,21 @@ export function mergeProfilesRegistries(
 export function mergeMobileTransactions(
   db: FinanceDatabase,
   inbox: MobileTransactionsInbox,
-): { merged: FinanceDatabase; importedCount: number; skippedCount: number } {
+): {
+  merged: FinanceDatabase;
+  importedCount: number;
+  skippedCount: number;
+  unresolvedItems: MobileTransactionItem[];
+} {
   if (!inbox.transactions || inbox.transactions.length === 0) {
-    return { merged: db, importedCount: 0, skippedCount: 0 };
+    return { merged: db, importedCount: 0, skippedCount: 0, unresolvedItems: [] };
   }
 
   const now = new Date().toISOString();
   const accounts: Account[] = db.accounts.map((a) => ({ ...a }));
   const categories: Category[] = db.categories.map((c) => ({ ...c }));
   const newTransactions: Transaction[] = [];
+  const unresolvedItems: MobileTransactionItem[] = [];
 
   const existingTxIds = new Set(db.transactions.map((t) => t.id));
   const existingExternalIds = new Set(
@@ -186,8 +292,9 @@ export function mergeMobileTransactions(
     accountName?: string,
     createIfMissing = true,
   ): Account | null => {
-    if (accountId) {
-      const byId = accounts.find((a) => !a.isDeleted && a.id === accountId);
+    const trimmedId = accountId?.trim();
+    if (trimmedId) {
+      const byId = accounts.find((a) => !a.isDeleted && a.id === trimmedId);
       if (byId) return byId;
     }
     const trimmed = accountName?.trim();
@@ -205,6 +312,7 @@ export function mergeMobileTransactions(
           name: trimmed,
           type: inferredType,
           balance: 0,
+          openingBalance: 0,
           institution: 'Mobile',
           createdAt: now,
           updatedAt: now,
@@ -213,6 +321,11 @@ export function mergeMobileTransactions(
         accounts.push(created);
         return created;
       }
+      return null;
+    }
+    // If an accountId was explicitly supplied and not found (and no name fallback),
+    // never silently route the transaction to an unrelated active account (PF-13).
+    if (trimmedId) {
       return null;
     }
     if (!createIfMissing) return null;
@@ -224,6 +337,7 @@ export function mergeMobileTransactions(
       name: 'Mobile Account',
       type: 'checking',
       balance: 0,
+      openingBalance: 0,
       institution: 'Mobile',
       createdAt: now,
       updatedAt: now,
@@ -321,18 +435,27 @@ export function mergeMobileTransactions(
       continue;
     }
 
-    const fromAcc = resolveAccount(item.accountId, item.accountName, true)!;
+    const fromAcc = resolveAccount(item.accountId, item.accountName, true);
+    if (!fromAcc) {
+      unresolvedItems.push(item);
+      continue;
+    }
+    const hasDestinationSpec = Boolean(item.toAccountId?.trim() || item.toAccountName?.trim());
+    const toAcc =
+      item.type === 'transfer' && hasDestinationSpec
+        ? resolveAccount(item.toAccountId, item.toAccountName, true)
+        : null;
+    if (item.type === 'transfer' && hasDestinationSpec && !toAcc) {
+      unresolvedItems.push(item);
+      continue;
+    }
+
     const cat = resolveCategory(item.type, item.categoryId, item.categoryName);
     const absAmount = roundCurrency(Math.abs(item.amount));
     const tags = item.tags && item.tags.length > 0 ? item.tags : ['mobile'];
     const createdAt = item.createdAt ?? now;
     const updatedAt = item.updatedAt ?? createdAt;
     const shouldUpdateBalance = item.updateBalance !== false;
-
-    const toAcc =
-      item.type === 'transfer' && (item.toAccountId || item.toAccountName)
-        ? resolveAccount(item.toAccountId, item.toAccountName, true)
-        : null;
 
     if (item.type === 'transfer' && toAcc && toAcc.id !== fromAcc.id) {
       const transferGroupId = createUuid();
@@ -355,6 +478,7 @@ export function mergeMobileTransactions(
         reviewed: false,
         reviewedAt: null,
         reviewedBy: null,
+        affectsBalance: shouldUpdateBalance,
         createdAt,
         updatedAt,
         isDeleted: false,
@@ -378,6 +502,7 @@ export function mergeMobileTransactions(
         reviewed: false,
         reviewedAt: null,
         reviewedBy: null,
+        affectsBalance: shouldUpdateBalance,
         createdAt,
         updatedAt,
         isDeleted: false,
@@ -415,6 +540,7 @@ export function mergeMobileTransactions(
         reviewed: false,
         reviewedAt: null,
         reviewedBy: null,
+        affectsBalance: shouldUpdateBalance,
         createdAt,
         updatedAt,
         isDeleted: false,
@@ -436,7 +562,7 @@ export function mergeMobileTransactions(
   }
 
   if (importedCount === 0) {
-    return { merged: db, importedCount: 0, skippedCount };
+    return { merged: db, importedCount: 0, skippedCount, unresolvedItems };
   }
 
   return {
@@ -453,6 +579,7 @@ export function mergeMobileTransactions(
     },
     importedCount,
     skippedCount,
+    unresolvedItems,
   };
 }
 
@@ -468,6 +595,7 @@ export async function syncWithDrive(params: {
   remoteWinsCount: number;
   mobileImportedCount: number;
   mobileInboxDeleted: boolean;
+  mobileUnresolvedCount: number;
 }> {
   const { localData, accessToken, syncMeta, profile } = params;
 
@@ -533,7 +661,12 @@ export async function syncWithDrive(params: {
   // Check for mobile transaction inbox file(s) (`mobile_transactions.json` / `mobile_transaction.json`)
   let mobileImportedCount = 0;
   let mobileInboxDeleted = false;
-  const processedInboxFiles: Array<{ fileId: string; readModifiedTime: string }> = [];
+  let mobileUnresolvedCount = 0;
+  const processedInboxFiles: Array<{
+    fileId: string;
+    readModifiedTime: string;
+    hasUnresolved: boolean;
+  }> = [];
 
   try {
     const inboxFiles = await findMobileInboxFiles(
@@ -545,9 +678,11 @@ export async function syncWithDrive(params: {
       const mobileMerge = mergeMobileTransactions(dataToSave, inbox);
       dataToSave = mobileMerge.merged;
       mobileImportedCount += mobileMerge.importedCount;
+      mobileUnresolvedCount += mobileMerge.unresolvedItems.length;
       processedInboxFiles.push({
         fileId: inboxFile.fileId,
         readModifiedTime: inboxFile.modifiedTime,
+        hasUnresolved: mobileMerge.unresolvedItems.length > 0,
       });
     }
   } catch (err) {
@@ -555,12 +690,45 @@ export async function syncWithDrive(params: {
     console.warn('Skipping mobile inbox sync:', err);
   }
 
-  // Persist main finance_data.json BEFORE deleting any mobile inbox file
-  const saved = await saveData(accessToken, fileId, dataToSave);
+  const needsRemoteWrite =
+    Boolean(syncMeta.hasUnsyncedChanges) ||
+    mergedFromRemote ||
+    mobileImportedCount > 0;
+
+  let savedModifiedTime = remoteModifiedTime;
+  let didUpload = false;
+
+  if ((isNewFile && mobileImportedCount > 0) || (!isNewFile && needsRemoteWrite)) {
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const saved = await saveData(accessToken, fileId, dataToSave, {
+          expectedModifiedTime: remoteModifiedTime,
+        });
+        savedModifiedTime = saved.modifiedTime;
+        didUpload = true;
+        break;
+      } catch (err) {
+        if (err instanceof DriveConflictError && attempt < maxAttempts - 1) {
+          const latestMeta = await getFileMetadata(accessToken, fileId);
+          const latestRemote = await loadData(accessToken, fileId);
+          const conflictMerge = mergeFinanceDatabases(dataToSave, latestRemote);
+          dataToSave = conflictMerge.merged;
+          remoteModifiedTime = latestMeta.modifiedTime;
+          mergedFromRemote = true;
+          remoteWinsCount += conflictMerge.remoteWinsCount;
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
   const nowIso = new Date().toISOString();
 
-  // Delete processed mobile inbox files only if their modifiedTime has not changed mid-sync
+  // Delete processed mobile inbox files only if all entries were resolved and modifiedTime has not changed mid-sync
   for (const inboxRef of processedInboxFiles) {
+    if (inboxRef.hasUnresolved) continue;
     try {
       const latestMeta = await getFileMetadata(accessToken, inboxRef.fileId);
       if (!latestMeta.trashed && latestMeta.modifiedTime === inboxRef.readModifiedTime) {
@@ -574,21 +742,23 @@ export async function syncWithDrive(params: {
     }
   }
 
-  // Best-effort refresh of lightweight mobile_catalog.json for companion mobile app dropdowns
-  try {
-    await saveMobileCatalog(
-      accessToken,
-      dataToSave,
-      profile
-        ? {
-            catalogFileName: profile.mobileCatalogFileName,
-            profileId: profile.id,
-            profileName: profile.name,
-          }
-        : undefined,
-    );
-  } catch (err) {
-    console.warn('Could not update mobile_catalog.json:', err);
+  // Best-effort refresh of lightweight mobile_catalog.json when data changed or file was created
+  if (isNewFile || didUpload) {
+    try {
+      await saveMobileCatalog(
+        accessToken,
+        dataToSave,
+        profile
+          ? {
+              catalogFileName: profile.mobileCatalogFileName,
+              profileId: profile.id,
+              profileName: profile.name,
+            }
+          : undefined,
+      );
+    } catch (err) {
+      console.warn('Could not update mobile_catalog.json:', err);
+    }
   }
 
   return {
@@ -596,12 +766,13 @@ export async function syncWithDrive(params: {
     syncMeta: {
       ...syncMeta,
       fileId,
-      lastKnownModifiedTime: saved.modifiedTime,
+      lastKnownModifiedTime: savedModifiedTime,
       lastSyncedAt: nowIso,
     },
     mergedFromRemote,
     remoteWinsCount,
     mobileImportedCount,
     mobileInboxDeleted,
+    mobileUnresolvedCount,
   };
 }

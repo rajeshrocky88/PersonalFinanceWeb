@@ -125,6 +125,23 @@ export async function saveDriveSyncMeta(
   await db.put('syncMeta', meta, getProfileStorageKey(profileId));
 }
 
+/**
+ * Atomically persists both dataset and sync metadata in a single IndexedDB
+ * readwrite transaction so local data and its dirty flag never diverge on failure.
+ */
+export async function saveProfileStateAtomic(
+  data: FinanceDatabase,
+  meta: DriveSyncMeta,
+  profileId?: string | null,
+): Promise<void> {
+  const db = await getDb();
+  const key = getProfileStorageKey(profileId);
+  const tx = db.transaction(['datasets', 'syncMeta'], 'readwrite');
+  tx.objectStore('datasets').put(data, key);
+  tx.objectStore('syncMeta').put(meta, key);
+  await tx.done;
+}
+
 export async function clearProfileCache(profileId: string): Promise<void> {
   const db = await getDb();
   const key = getProfileStorageKey(profileId);

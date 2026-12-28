@@ -45,6 +45,7 @@ import {
   saveCachedProfilesRegistry,
   saveDriveSyncMeta,
   saveImportUndoRecord,
+  saveProfileStateAtomic,
 } from '@/services/localCache';
 import {
   authenticate,
@@ -69,6 +70,7 @@ import {
 import {
   mergeFinanceDatabases,
   mergeProfilesRegistries,
+  parseTimestampMs,
   syncWithDrive,
 } from '@/services/syncEngine';
 
@@ -179,6 +181,7 @@ interface FinanceStoreState {
   profilesRegistry: ProfilesRegistry;
   activeProfileId: string;
   isSwitchingProfile: boolean;
+  localSaveError: string | null;
 
   // Import undo metadata (scoped to current Google account & profile)
   lastImportUndoMeta: { batchId: string; addedCount: number; createdAt: string } | null;
@@ -209,8 +212,14 @@ interface FinanceStoreState {
     profileId: string,
     patch: { name?: string; currency?: string; color?: string },
   ) => Promise<void>;
-  switchProfile: (profileId: string) => Promise<void>;
+  switchProfile: (
+    profileId: string,
+    options?: { skipFlushCurrent?: boolean },
+  ) => Promise<void>;
   deleteProfile: (profileId: string) => Promise<boolean>;
+  getUnsyncedProfiles: () => Promise<
+    Array<{ id: string; name: string; currency: string }>
+  >;
 
   // Accounts
   addAccount: (input: Omit<Account, 'id' | 'createdAt' | 'updatedAt' | 'isDeleted'>) => Account;
@@ -286,9 +295,28 @@ interface FinanceStoreState {
 let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let tokenRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let mutationVersion = 0;
+let sessionGeneration = 0;
 let activeSyncPromise: Promise<void> | null = null;
 let resyncQueued = false;
 let forceConsentOnNextLogin = false;
+
+function computeAccountPostedDeltaSum(
+  accountType: Account['type'],
+  transactions: Transaction[],
+  accountId: string,
+): number {
+  let total = 0;
+  for (const t of transactions) {
+    if (t.isDeleted || t.accountId !== accountId || t.affectsBalance === false) continue;
+    total += computeAccountBalanceDelta(
+      accountType,
+      t.type,
+      t.amount,
+      t.transferDirection,
+    );
+  }
+  return roundCurrency(total);
+}
 
 function applyThemeClass(theme: 'light' | 'dark') {
   if (typeof document !== 'undefined') {
@@ -324,9 +352,37 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     );
   };
 
+  const persistProfileState = async (
+    data: FinanceDatabase,
+    meta: DriveSyncMeta,
+    profileId: string,
+    surfaceError = true,
+  ): Promise<boolean> => {
+    try {
+      await saveProfileStateAtomic(data, meta, profileId);
+      if (get().localSaveError) {
+        set({ localSaveError: null });
+      }
+      return true;
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to save changes to local browser storage';
+      set({ localSaveError: msg });
+      if (surfaceError) {
+        toast.error(
+          'Could not save changes locally (browser storage full or restricted). Export a JSON backup or sync to Drive.',
+        );
+      }
+      return false;
+    }
+  };
+
   const syncProfilesRegistryWithDrive = async (accessToken: string) => {
+    const genAtStart = sessionGeneration;
     try {
       const remote = await loadProfilesRegistryFromDrive(accessToken);
+      if (sessionGeneration !== genAtStart) return;
+
       const local = get().profilesRegistry;
       const merged = remote ? mergeProfilesRegistries(local, remote.registry) : local;
 
@@ -336,25 +392,29 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
       if (!remote || mergedJson !== remoteJson) {
         await saveProfilesRegistryToDrive(accessToken, merged, remote?.fileId);
+        if (sessionGeneration !== genAtStart) return;
       }
 
       if (mergedJson !== localJson) {
         saveCachedProfilesRegistry(merged);
         const activeList = merged.profiles.filter((p) => !p.isDeleted);
         const currentActiveId = get().activeProfileId;
-        const nextActiveId = activeList.some((p) => p.id === currentActiveId)
-          ? currentActiveId
-          : (activeList[0]?.id ?? DEFAULT_PROFILE_ID);
-        if (nextActiveId !== currentActiveId) {
-          saveActiveProfileId(nextActiveId);
+        const activeStillExists = activeList.some((p) => p.id === currentActiveId);
+
+        if (!activeStillExists) {
+          const fallbackId = activeList[0]?.id ?? DEFAULT_PROFILE_ID;
+          set({ profilesRegistry: merged });
+          await get().switchProfile(fallbackId, { skipFlushCurrent: true });
+          return;
         }
-        const activeMerged = activeList.find((p) => p.id === nextActiveId);
+
+        const activeMerged = activeList.find((p) => p.id === currentActiveId);
         const currentData = get().data;
         if (
           activeMerged &&
-          nextActiveId === currentActiveId &&
           activeMerged.currency !== currentData.metadata.currency &&
-          activeMerged.updatedAt > currentData.metadata.lastUpdatedAt
+          parseTimestampMs(activeMerged.updatedAt) >
+            parseTimestampMs(currentData.metadata.lastUpdatedAt)
         ) {
           const syncedCurrencyData: FinanceDatabase = {
             ...currentData,
@@ -363,14 +423,13 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               currency: activeMerged.currency,
             },
           };
-          await saveCachedDataset(syncedCurrencyData, nextActiveId);
+          await saveCachedDataset(syncedCurrencyData, currentActiveId);
           set({
             profilesRegistry: merged,
-            activeProfileId: nextActiveId,
             data: syncedCurrencyData,
           });
         } else {
-          set({ profilesRegistry: merged, activeProfileId: nextActiveId });
+          set({ profilesRegistry: merged });
         }
       }
     } catch {
@@ -448,6 +507,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
   const commitMutation = (updater: (prev: FinanceDatabase) => FinanceDatabase) => {
     const state = get();
+    if (state.isSwitchingProfile) return;
     const now = new Date().toISOString();
     const next = updater(state.data);
     if (next === state.data) return;
@@ -474,8 +534,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           : 'unsaved';
 
     set({ data: stamped, syncMeta: nextMeta, syncStatus: nextSyncStatus });
-    void saveCachedDataset(stamped, state.activeProfileId);
-    void saveDriveSyncMeta(nextMeta, state.activeProfileId);
+    void persistProfileState(stamped, nextMeta, state.activeProfileId);
     scheduleDebouncedSync();
   };
 
@@ -496,6 +555,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     profilesRegistry: createDefaultProfilesRegistry(),
     activeProfileId: DEFAULT_PROFILE_ID,
     isSwitchingProfile: false,
+    localSaveError: null,
     lastImportUndoMeta: null,
 
     initialize: async () => {
@@ -769,7 +829,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       toast.success('Profile updated');
     },
 
-    switchProfile: async (profileId) => {
+    switchProfile: async (profileId, options) => {
       const state = get();
       if (profileId === state.activeProfileId) return;
 
@@ -790,7 +850,11 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       try {
         const validCurrentToken =
           isTokenValid(state.accessToken, state.tokenExpiresAt) && state.accessToken;
-        if (state.syncMeta.hasUnsyncedChanges && validCurrentToken) {
+        if (
+          !options?.skipFlushCurrent &&
+          state.syncMeta.hasUnsyncedChanges &&
+          validCurrentToken
+        ) {
           await get().syncNow();
         }
 
@@ -806,30 +870,34 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         };
 
         if (!targetData) {
-          const starter = createStarterDriveDatabase(target.currency);
           const token = await ensureValidAccessToken();
-          if (token) {
-            try {
-              const found = await findOrCreateDataFile(
-                token,
-                starter,
-                target.dataFileName,
-              );
-              mergedMeta.fileId = found.fileId;
-              mergedMeta.lastKnownModifiedTime = found.modifiedTime;
-              mergedMeta.lastSyncedAt = new Date().toISOString();
-              mergedMeta.hasUnsyncedChanges = false;
-              targetData = found.isNew
-                ? starter
-                : ensureDriveHasCategories(await loadData(token, found.fileId));
-            } catch {
-              targetData = starter;
-            }
-          } else {
-            targetData = starter;
+          if (!token) {
+            toast.error('Connect to Google Drive to load this profile for the first time.');
+            return;
           }
-          await saveCachedDataset(targetData, profileId);
-          await saveDriveSyncMeta(mergedMeta, profileId);
+          try {
+            // Keep remote file metadata strictly provisional until download & validation succeed (PF-01).
+            const starter = createStarterDriveDatabase(target.currency);
+            const found = await findOrCreateDataFile(
+              token,
+              starter,
+              target.dataFileName,
+            );
+            const downloaded = found.isNew
+              ? starter
+              : ensureDriveHasCategories(await loadData(token, found.fileId));
+
+            mergedMeta.fileId = found.fileId;
+            mergedMeta.lastKnownModifiedTime = found.modifiedTime;
+            mergedMeta.lastSyncedAt = new Date().toISOString();
+            mergedMeta.hasUnsyncedChanges = false;
+            targetData = downloaded;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Download failed';
+            toast.error(`Failed to load "${target.name}" from Google Drive: ${msg}. Please retry.`);
+            return;
+          }
+          await persistProfileState(targetData, mergedMeta, profileId);
         } else {
           targetData = ensureDriveHasCategories(targetData);
           if (
@@ -936,6 +1004,29 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       return true;
     },
 
+    getUnsyncedProfiles: async () => {
+      const state = get();
+      const activeProfiles = state.profilesRegistry.profiles.filter((p) => !p.isDeleted);
+      const unsynced: Array<{ id: string; name: string; currency: string }> = [];
+      for (const p of activeProfiles) {
+        if (p.id === state.activeProfileId) {
+          if (state.syncMeta.hasUnsyncedChanges || state.syncStatus === 'unsaved') {
+            unsynced.push({ id: p.id, name: p.name, currency: p.currency });
+          }
+        } else {
+          try {
+            const meta = await loadDriveSyncMeta(p.id);
+            if (meta.hasUnsyncedChanges) {
+              unsynced.push({ id: p.id, name: p.name, currency: p.currency });
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return unsynced;
+    },
+
     toggleTheme: () => {
       const next = get().theme === 'light' ? 'dark' : 'light';
       applyThemeClass(next);
@@ -963,10 +1054,12 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
 
     addAccount: (input) => {
       const now = new Date().toISOString();
+      const cleanBalance = roundCurrency(input.balance);
       const account: Account = {
         ...input,
         id: createUuid(),
-        balance: roundCurrency(input.balance),
+        balance: cleanBalance,
+        openingBalance: cleanBalance,
         createdAt: now,
         updatedAt: now,
         isDeleted: false,
@@ -983,16 +1076,28 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       const now = new Date().toISOString();
       commitMutation((prev) => ({
         ...prev,
-        accounts: prev.accounts.map((a) =>
-          a.id === id
-            ? {
-                ...a,
-                ...patch,
-                balance: patch.balance !== undefined ? roundCurrency(patch.balance) : a.balance,
-                updatedAt: now,
-              }
-            : a,
-        ),
+        accounts: prev.accounts.map((a) => {
+          if (a.id !== id) return a;
+          const nextType = patch.type ?? a.type;
+          const nextBalance =
+            patch.balance !== undefined ? roundCurrency(patch.balance) : a.balance;
+          let nextOpening = a.openingBalance;
+          if (patch.balance !== undefined) {
+            const postedSum = computeAccountPostedDeltaSum(
+              nextType,
+              prev.transactions,
+              a.id,
+            );
+            nextOpening = roundCurrency(nextBalance - postedSum);
+          }
+          return {
+            ...a,
+            ...patch,
+            balance: nextBalance,
+            ...(nextOpening !== undefined ? { openingBalance: nextOpening } : {}),
+            updatedAt: now,
+          };
+        }),
       }));
       toast.success('Account updated');
     },
@@ -1042,9 +1147,25 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         if (!account) return prev;
 
         const diff = roundCurrency(targetBalance - account.balance);
-        const updatedAccounts = prev.accounts.map((a) =>
-          a.id === accountId ? { ...a, balance: targetBalance, updatedAt: now } : a,
+        const postedSum = computeAccountPostedDeltaSum(
+          account.type,
+          prev.transactions,
+          accountId,
         );
+        const updatedAccounts = prev.accounts.map((a) => {
+          if (a.id !== accountId) return a;
+          // If no adjustment transaction is created, shift openingBalance so merges preserve the reconciled balance (PF-05).
+          const nextOpening =
+            !createAdjustmentTx || diff === 0
+              ? roundCurrency(targetBalance - postedSum)
+              : a.openingBalance;
+          return {
+            ...a,
+            balance: targetBalance,
+            ...(nextOpening !== undefined ? { openingBalance: nextOpening } : {}),
+            updatedAt: now,
+          };
+        });
 
         if (!createAdjustmentTx || diff === 0) {
           return { ...prev, accounts: updatedAccounts };
@@ -1099,6 +1220,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           reviewed: true,
           reviewedAt: now,
           reviewedBy: 'Web',
+          affectsBalance: true,
           createdAt: now,
           updatedAt: now,
           isDeleted: false,
@@ -1313,6 +1435,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           reviewedAt: now,
           reviewedBy: 'Web',
           transferGroupId,
+          affectsBalance: true,
           createdAt: now,
           updatedAt: now,
           isDeleted: false,
@@ -1337,6 +1460,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           reviewedAt: now,
           reviewedBy: 'Web',
           transferGroupId,
+          affectsBalance: true,
           createdAt: now,
           updatedAt: now,
           isDeleted: false,
@@ -1419,6 +1543,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
                   updated.transferDirection === 'credit' ? 'debit' : 'credit',
                 notes: patch.notes !== undefined ? updated.notes : sibling.notes,
                 pending: patch.pending !== undefined ? updated.pending : sibling.pending,
+                affectsBalance: autoUpdateBalance,
                 updatedAt: now,
               }
           : undefined;
@@ -1757,6 +1882,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         reviewed: false,
         reviewedAt: null,
         reviewedBy: null,
+        affectsBalance: true,
         createdAt: now,
         updatedAt: now,
         isDeleted: false,
@@ -1891,6 +2017,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               name: rawName.trim(),
               type: res.type,
               balance: 0,
+              openingBalance: 0,
               institution: res.institution || 'Imported',
               createdAt: now,
               updatedAt: now,
@@ -2018,18 +2145,19 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         if (removedCount === 0) return prev;
 
         const accountDeltas = new Map<string, number>();
-        if (record.updatedBalances) {
-          for (const t of batchTxs) {
-            const acc = prev.accounts.find((a) => a.id === t.accountId);
-            if (!acc) continue;
-            const delta = computeAccountBalanceDelta(
-              acc.type,
-              t.type,
-              t.amount,
-              t.transferDirection,
-            );
-            accountDeltas.set(acc.id, (accountDeltas.get(acc.id) ?? 0) - delta);
-          }
+        for (const t of batchTxs) {
+          const rowApplied =
+            t.affectsBalance !== undefined ? t.affectsBalance : record.updatedBalances;
+          if (!rowApplied) continue;
+          const acc = prev.accounts.find((a) => a.id === t.accountId);
+          if (!acc) continue;
+          const delta = computeAccountBalanceDelta(
+            acc.type,
+            t.type,
+            t.amount,
+            t.transferDirection,
+          );
+          accountDeltas.set(acc.id, (accountDeltas.get(acc.id) ?? 0) - delta);
         }
 
         const nextTransactions = prev.transactions.map((t) =>
@@ -2139,10 +2267,13 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         const profile = await fetchGoogleUserProfile(accessToken);
         const prevMeta = get().syncMeta;
 
-        // Treat a missing profile when a previous user was cached OR an explicit email mismatch as an account switch
-        const isEmailSwitchOrUnverified = Boolean(
-          prevMeta.userEmail && (!profile?.email || prevMeta.userEmail !== profile.email),
+        // Require verified ownership before passing cached local data to findOrCreateDataFile or merging (PF-02).
+        const ownerVerifiedSame = Boolean(
+          prevMeta.userEmail &&
+            profile?.email &&
+            prevMeta.userEmail.trim().toLowerCase() === profile.email.trim().toLowerCase(),
         );
+        const isEmailSwitchOrUnverified = !ownerVerifiedSame;
 
         let targetProfileId = isEmailSwitchOrUnverified
           ? DEFAULT_PROFILE_ID
@@ -2153,7 +2284,6 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           : get().profilesRegistry;
 
         if (!isEmailSwitchOrUnverified) {
-          // If current default profile is still named 'Primary' and Google profile has a name, keep user's custom name if renamed, else update default label cleanly
           try {
             const remoteReg = await loadProfilesRegistryFromDrive(accessToken);
             if (remoteReg) {
@@ -2186,7 +2316,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         const starterDb = createStarterDriveDatabase(activeProfile.currency || 'USD');
         const candidateLocal = cachedDrive ? ensureDriveHasCategories(cachedDrive) : starterDb;
 
-        // Create new remote files with clean starter DB if unverified/switched, else candidateLocal
+        // Create new remote files with clean starter DB whenever ownership is unverified or switched
         const found = await findOrCreateDataFile(
           accessToken,
           isEmailSwitchOrUnverified ? starterDb : candidateLocal,
@@ -2226,9 +2356,10 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           hasUnsyncedChanges: shouldPushMerged,
         };
         if (isAccountSwitch) {
+          sessionGeneration += 1;
           await clearDriveCache();
         }
-        await saveDriveSyncMeta(nextMeta, targetProfileId);
+        await persistProfileState(nextData, nextMeta, targetProfileId);
         try {
           localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
         } catch {
@@ -2236,7 +2367,6 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         }
         saveCachedProfilesRegistry(nextRegistry);
         saveActiveProfileId(targetProfileId);
-        await saveCachedDataset(nextData, targetProfileId);
         saveTokenSession({ accessToken, expiresAt, userEmail: resolvedEmail });
         scheduleProactiveTokenRefresh(expiresAt);
         const undoMeta = await loadScopedUndoMeta(resolvedEmail, targetProfileId);
@@ -2305,6 +2435,9 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       forceConsentOnNextLogin = true;
 
       if (redirectToLogin) {
+        // Bump session generation so any in-flight sync/pull aborts and cannot repopulate cleared cache (PF-16).
+        sessionGeneration += 1;
+        resyncQueued = false;
         // Full Sign Out: purge cached Drive financial data for privacy on shared computers
         try {
           localStorage.removeItem(ONBOARDING_STORAGE_KEY);
@@ -2371,6 +2504,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         if (!snapState.accessToken) return;
 
         const versionAtStart = mutationVersion;
+        const genAtStart = sessionGeneration;
         const emailAtStart = snapState.syncMeta.userEmail;
         const profileIdAtStart = snapState.activeProfileId;
         const profileAtStart = getActiveProfileSummary(
@@ -2411,6 +2545,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           // Abort applying stale result if user signed out, switched account, or switched profile mid-flight
           const current = get();
           if (
+            sessionGeneration !== genAtStart ||
             current.syncMeta.userEmail !== emailAtStart ||
             current.activeProfileId !== profileIdAtStart
           ) {
@@ -2423,8 +2558,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               ...result.syncMeta,
               hasUnsyncedChanges: true,
             };
-            await saveCachedDataset(mergedLive, profileIdAtStart);
-            await saveDriveSyncMeta(pendingMeta, profileIdAtStart);
+            await persistProfileState(mergedLive, pendingMeta, profileIdAtStart);
             set({
               data: mergedLive,
               syncMeta: pendingMeta,
@@ -2437,8 +2571,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               ...result.syncMeta,
               hasUnsyncedChanges: false,
             };
-            await saveCachedDataset(result.data, profileIdAtStart);
-            await saveDriveSyncMeta(cleanMeta, profileIdAtStart);
+            await persistProfileState(result.data, cleanMeta, profileIdAtStart);
             set({
               data: result.data,
               syncMeta: cleanMeta,
@@ -2452,7 +2585,13 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             void syncProfilesRegistryWithDrive(latestToken);
           }
 
-          if (result.mobileImportedCount && result.mobileImportedCount > 0) {
+          if (result.mobileUnresolvedCount && result.mobileUnresolvedCount > 0) {
+            toast.warning(
+              `Synced with Drive — ${result.mobileUnresolvedCount} mobile ${
+                result.mobileUnresolvedCount === 1 ? 'entry' : 'entries'
+              } had unresolved account IDs and stayed in the mobile inbox`,
+            );
+          } else if (result.mobileImportedCount && result.mobileImportedCount > 0) {
             toast.success(
               `Synced with Drive — imported ${result.mobileImportedCount} mobile ${
                 result.mobileImportedCount === 1 ? 'transaction' : 'transactions'
@@ -2504,6 +2643,9 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     },
 
     pullFromDrive: async () => {
+      if (activeSyncPromise) {
+        await activeSyncPromise.catch(() => {});
+      }
       const state = get();
       const token = await ensureValidAccessToken();
       if (!token || !state.syncMeta.fileId) {
@@ -2511,6 +2653,10 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         return;
       }
       const versionAtStart = mutationVersion;
+      const genAtStart = sessionGeneration;
+      const hadPendingBefore = Boolean(
+        state.syncMeta.hasUnsyncedChanges || state.syncStatus === 'unsaved',
+      );
       const profileIdAtStart = state.activeProfileId;
       const emailAtStart = state.syncMeta.userEmail;
       set({ syncStatus: 'syncing' });
@@ -2518,23 +2664,22 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         const remote = await loadData(token, state.syncMeta.fileId);
         const current = get();
         if (
+          sessionGeneration !== genAtStart ||
           current.activeProfileId !== profileIdAtStart ||
           current.syncMeta.userEmail !== emailAtStart
         ) {
           return;
         }
-        const nextData =
-          mutationVersion !== versionAtStart
-            ? mergeFinanceDatabases(current.data, remote).merged
-            : ensureDriveHasCategories(remote);
-        const hasPending = mutationVersion !== versionAtStart;
+        const hasPending = hadPendingBefore || mutationVersion !== versionAtStart;
+        const nextData = hasPending
+          ? mergeFinanceDatabases(current.data, remote).merged
+          : ensureDriveHasCategories(remote);
         const nextMeta: DriveSyncMeta = {
           ...current.syncMeta,
           lastSyncedAt: new Date().toISOString(),
           hasUnsyncedChanges: hasPending,
         };
-        await saveCachedDataset(nextData, current.activeProfileId);
-        await saveDriveSyncMeta(nextMeta, current.activeProfileId);
+        await persistProfileState(nextData, nextMeta, current.activeProfileId);
         set({
           data: nextData,
           syncMeta: nextMeta,
@@ -2543,7 +2688,11 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         if (hasPending) {
           scheduleDebouncedSync();
         }
-        toast.success('Pulled latest data from Google Drive');
+        toast.success(
+          hasPending
+            ? 'Merged remote Drive data with your pending changes'
+            : 'Pulled latest data from Google Drive',
+        );
       } catch (err) {
         if (err instanceof DriveAuthError) {
           clearTokenSession();

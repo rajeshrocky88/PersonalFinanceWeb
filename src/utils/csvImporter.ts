@@ -124,25 +124,73 @@ export function parseFlexibleDate(input: string | null | undefined): string | nu
   return isValid(fallback) ? format(fallback, 'yyyy-MM-dd') : null;
 }
 
+export function unescapeCsvFormulaCell(value: string): string {
+  if (!value) return value;
+  return /^'[\s]*[=+\-@\t\r]/.test(value) ? value.slice(1) : value;
+}
+
 export function parseSignedAmount(
   input: string | number | null | undefined,
   invertSigns = false,
 ): { amount: number; type: 'debit' | 'credit' } | null {
   if (input === null || input === undefined) return null;
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input)) return null;
+    const adjusted = invertSigns ? -input : input;
+    const isNeg = adjusted < 0 || Object.is(adjusted, -0);
+    return {
+      amount: roundCurrency(Math.abs(adjusted)),
+      type: isNeg ? 'debit' : 'credit',
+    };
+  }
+
   let str = String(input).trim();
   if (!str) return null;
 
   let isNegativeParen = false;
   if (str.startsWith('(') && str.endsWith(')')) {
     isNegativeParen = true;
-    str = str.slice(1, -1);
+    str = str.slice(1, -1).trim();
   }
 
-  // Strip currency symbols, commas, spaces
-  str = str.replace(/[$,\s€£₹]/g, '');
-  let num = Number(str);
+  // Strip optional leading sign, then optional currency prefix/suffix
+  let explicitSign = 1;
+  if (str.startsWith('-')) {
+    explicitSign = -1;
+    str = str.slice(1).trim();
+  } else if (str.startsWith('+')) {
+    str = str.slice(1).trim();
+  }
+
+  str = str.replace(/^(CA\$|A\$|US\$|[$€£₹])\s*/i, '').replace(/\s*[$€£₹]$/, '').trim();
+  // Handle sign placed after currency symbol (e.g. "$-45.50")
+  if (explicitSign === 1 && str.startsWith('-')) {
+    explicitSign = -1;
+    str = str.slice(1).trim();
+  } else if (explicitSign === 1 && str.startsWith('+')) {
+    str = str.slice(1).trim();
+  }
+
+  if (!/\d/.test(str)) return null;
+
+  let normalizedNumeric: string | null = null;
+  if (/^\d+(\.\d+)?$/.test(str) || /^\.\d+$/.test(str)) {
+    normalizedNumeric = str;
+  } else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(str)) {
+    normalizedNumeric = str.replace(/,/g, '');
+  } else if (/^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/.test(str)) {
+    // Indian lakh/crore grouping (e.g. 10,00,000.00)
+    normalizedNumeric = str.replace(/,/g, '');
+  } else if (/^\d{1,3}(\.\d{3})*,\d{1,2}$/.test(str) || /^\d+,\d{1,2}$/.test(str)) {
+    // European decimal-comma format (e.g. 12,34 or 1.234,56)
+    normalizedNumeric = str.replace(/\./g, '').replace(',', '.');
+  } else {
+    return null;
+  }
+
+  let num = Number(normalizedNumeric);
   if (!Number.isFinite(num)) return null;
-  if (isNegativeParen) num = -Math.abs(num);
+  if (explicitSign < 0 || isNegativeParen) num = -Math.abs(num);
   if (invertSigns) num = -num;
 
   const isNeg = num < 0 || Object.is(num, -0);
@@ -258,25 +306,29 @@ export function analyzeCsvImport(
 
   // Build deduplication sets from existing non-deleted transactions
   const seenExternalIds = new Set<string>();
-  const seenCompositeKeys = new Set<string>();
+  const seenCompositeKeysAll = new Set<string>();
+  const seenCompositeKeysWithoutExtId = new Set<string>();
 
   for (const tx of existingData.transactions) {
     if (tx.isDeleted) continue;
     seenExternalIds.add(tx.id.trim());
-    if (tx.externalId && !isScientificNotation(tx.externalId)) {
+    const hasReliableExtId = Boolean(tx.externalId && !isScientificNotation(tx.externalId));
+    if (hasReliableExtId && tx.externalId) {
       seenExternalIds.add(tx.externalId.trim());
     }
     const accName = accountNameById.get(tx.accountId) ?? '';
-    seenCompositeKeys.add(
-      buildCompositeDedupKey({
-        date: tx.date,
-        amount: tx.amount,
-        type: getTransactionFlowDirection(tx),
-        accountName: accName,
-        merchant: tx.merchant,
-        originalStatement: tx.originalStatement,
-      }),
-    );
+    const compKey = buildCompositeDedupKey({
+      date: tx.date,
+      amount: tx.amount,
+      type: getTransactionFlowDirection(tx),
+      accountName: accName,
+      merchant: tx.merchant,
+      originalStatement: tx.originalStatement,
+    });
+    seenCompositeKeysAll.add(compKey);
+    if (!hasReliableExtId) {
+      seenCompositeKeysWithoutExtId.add(compKey);
+    }
   }
 
   const validRows: ParsedCsvRow[] = [];
@@ -287,7 +339,10 @@ export function analyzeCsvImport(
 
   const getCell = (row: Record<string, string>, col: CanonicalCsvColumn): string => {
     const header = mapping[col];
-    return header ? (row[header] ?? '').trim() : '';
+    const raw = header ? (row[header] ?? '').trim() : '';
+    return col === 'Amount' || col === 'Date' || col === 'Reviewed' || col === 'Pending' || col === 'Reviewed At'
+      ? raw
+      : unescapeCsvFormulaCell(raw);
   };
 
   parsed.data.forEach((rawRow, idx) => {
@@ -349,10 +404,15 @@ export function analyzeCsvImport(
     let isDuplicate = false;
     let duplicateReason: ParsedCsvRow['duplicateReason'] = null;
 
-    if (useExternalId && seenExternalIds.has(rawId)) {
-      isDuplicate = true;
-      duplicateReason = 'externalId';
-    } else if (seenCompositeKeys.has(compositeKey)) {
+    if (useExternalId) {
+      if (seenExternalIds.has(rawId)) {
+        isDuplicate = true;
+        duplicateReason = 'externalId';
+      } else if (seenCompositeKeysWithoutExtId.has(compositeKey)) {
+        isDuplicate = true;
+        duplicateReason = 'composite';
+      }
+    } else if (seenCompositeKeysAll.has(compositeKey)) {
       isDuplicate = true;
       duplicateReason = 'composite';
     }
@@ -407,8 +467,12 @@ export function analyzeCsvImport(
     if (isDuplicate) {
       duplicateRows.push(parsedRow);
     } else {
-      if (useExternalId) seenExternalIds.add(rawId);
-      seenCompositeKeys.add(compositeKey);
+      if (useExternalId) {
+        seenExternalIds.add(rawId);
+      } else {
+        seenCompositeKeysWithoutExtId.add(compositeKey);
+      }
+      seenCompositeKeysAll.add(compositeKey);
       validRows.push(parsedRow);
 
       if (!existingCategoryNames.has(categoryName.trim().toLowerCase())) {

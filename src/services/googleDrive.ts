@@ -36,73 +36,9 @@ export function isTokenValid(
   return true;
 }
 
-function getPreferredTokenStorage(): Storage | null {
-  try {
-    if (
-      typeof localStorage !== 'undefined' &&
-      typeof localStorage.getItem === 'function' &&
-      typeof localStorage.setItem === 'function' &&
-      typeof localStorage.removeItem === 'function'
-    ) {
-      return localStorage;
-    }
-  } catch {
-    // ignore
-  }
-  try {
-    if (
-      typeof sessionStorage !== 'undefined' &&
-      typeof sessionStorage.getItem === 'function' &&
-      typeof sessionStorage.setItem === 'function' &&
-      typeof sessionStorage.removeItem === 'function'
-    ) {
-      return sessionStorage;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
+let inMemoryTokenSession: StoredTokenSession | null = null;
 
-export function saveTokenSession(session: StoredTokenSession): void {
-  try {
-    const storage = getPreferredTokenStorage();
-    storage?.setItem(TOKEN_SESSION_STORAGE_KEY, JSON.stringify(session));
-  } catch {
-    // ignore storage quota / private mode errors
-  }
-}
-
-export function loadTokenSession(): StoredTokenSession | null {
-  const storage = getPreferredTokenStorage();
-  if (!storage) return null;
-  try {
-    const raw =
-      storage.getItem(TOKEN_SESSION_STORAGE_KEY) ??
-      (typeof sessionStorage !== 'undefined' && typeof sessionStorage.getItem === 'function'
-        ? sessionStorage.getItem(TOKEN_SESSION_STORAGE_KEY)
-        : null);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredTokenSession>;
-    if (
-      typeof parsed.accessToken !== 'string' ||
-      typeof parsed.expiresAt !== 'number' ||
-      !isTokenValid(parsed.accessToken, parsed.expiresAt)
-    ) {
-      clearTokenSession();
-      return null;
-    }
-    return {
-      accessToken: parsed.accessToken,
-      expiresAt: parsed.expiresAt,
-      userEmail: parsed.userEmail ?? null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function clearTokenSession(): void {
+function scrubLegacyTokenStorage(): void {
   try {
     if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
       localStorage.removeItem(TOKEN_SESSION_STORAGE_KEY);
@@ -117,6 +53,31 @@ export function clearTokenSession(): void {
   } catch {
     // ignore
   }
+}
+
+export function saveTokenSession(session: StoredTokenSession): void {
+  inMemoryTokenSession = {
+    accessToken: session.accessToken,
+    expiresAt: session.expiresAt,
+    userEmail: session.userEmail ?? null,
+  };
+  // Never persist bearer access tokens in Web Storage (PF-08); remove any legacy entries.
+  scrubLegacyTokenStorage();
+}
+
+export function loadTokenSession(): StoredTokenSession | null {
+  scrubLegacyTokenStorage();
+  if (!inMemoryTokenSession) return null;
+  if (!isTokenValid(inMemoryTokenSession.accessToken, inMemoryTokenSession.expiresAt)) {
+    inMemoryTokenSession = null;
+    return null;
+  }
+  return { ...inMemoryTokenSession };
+}
+
+export function clearTokenSession(): void {
+  inMemoryTokenSession = null;
+  scrubLegacyTokenStorage();
 }
 
 const PLACEHOLDER_CLIENT_IDS = new Set([
@@ -239,6 +200,13 @@ export class DriveNotFoundError extends Error {
   constructor(message = 'Google Drive data file was not found or was deleted.') {
     super(message);
     this.name = 'DriveNotFoundError';
+  }
+}
+
+export class DriveConflictError extends Error {
+  constructor(message = 'Google Drive file was updated by another device.') {
+    super(message);
+    this.name = 'DriveConflictError';
   }
 }
 
@@ -878,12 +846,24 @@ export async function loadData(accessToken: string, fileId: string): Promise<Fin
 
 /**
  * Saves the full `FinanceDatabase` JSON to the existing Drive file.
+ * When `expectedModifiedTime` is provided, verifies the remote revision has not
+ * drifted right before uploading and throws `DriveConflictError` on mismatch.
  */
 export async function saveData(
   accessToken: string,
   fileId: string,
   data: FinanceDatabase,
+  options?: { expectedModifiedTime?: string | null },
 ): Promise<{ id: string; modifiedTime: string }> {
+  if (options?.expectedModifiedTime) {
+    const latest = await getFileMetadata(accessToken, fileId);
+    if (latest.trashed) {
+      throw new DriveNotFoundError();
+    }
+    if (latest.modifiedTime !== options.expectedModifiedTime) {
+      throw new DriveConflictError();
+    }
+  }
   const res = await driveFetch(
     `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime`,
     accessToken,

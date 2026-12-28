@@ -31,6 +31,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Money } from '@/components/ui/Money';
 import { CreateProfileModal } from '@/components/profiles/CreateProfileModal';
 import { ProfileManagerModal } from '@/components/profiles/ProfileManagerModal';
+import { SignOutConfirmDialog } from '@/components/layout/SignOutConfirmDialog';
 
 export function SettingsPage() {
   const navigate = useNavigate();
@@ -44,6 +45,7 @@ export function SettingsPage() {
   const syncError = useFinanceStore((s) => s.syncError);
   const connectGoogleDrive = useFinanceStore((s) => s.connectGoogleDrive);
   const disconnectGoogleDrive = useFinanceStore((s) => s.disconnectGoogleDrive);
+  const getUnsyncedProfiles = useFinanceStore((s) => s.getUnsyncedProfiles);
   const syncNow = useFinanceStore((s) => s.syncNow);
   const pullFromDrive = useFinanceStore((s) => s.pullFromDrive);
   const backupToDrive = useFinanceStore((s) => s.backupToDrive);
@@ -58,6 +60,10 @@ export function SettingsPage() {
 
   const [createProfileOpen, setCreateProfileOpen] = useState(false);
   const [manageProfilesOpen, setManageProfilesOpen] = useState(false);
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
+  const [unsyncedOnSignOut, setUnsyncedOnSignOut] = useState<
+    Array<{ id: string; name: string; currency: string }>
+  >([]);
 
   const activeProfiles = useMemo(
     () => profilesRegistry.profiles.filter((p) => !p.isDeleted),
@@ -111,6 +117,12 @@ export function SettingsPage() {
       '');
 
   const handleSignOut = async () => {
+    const unsynced = await getUnsyncedProfiles();
+    if (unsynced.length > 0) {
+      setUnsyncedOnSignOut(unsynced);
+      setSignOutConfirmOpen(true);
+      return;
+    }
     await disconnectGoogleDrive(true);
     navigate('/login');
   };
@@ -578,6 +590,12 @@ export function SettingsPage() {
         open={manageProfilesOpen}
         onOpenChange={setManageProfilesOpen}
         onOpenCreate={() => setCreateProfileOpen(true)}
+      />
+      <SignOutConfirmDialog
+        open={signOutConfirmOpen}
+        onOpenChange={setSignOutConfirmOpen}
+        unsyncedProfiles={unsyncedOnSignOut}
+        onSignedOut={() => navigate('/login')}
       />
     </div>
   );

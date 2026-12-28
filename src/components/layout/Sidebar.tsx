@@ -21,6 +21,7 @@ import { isTokenValid } from '@/services/googleDrive';
 import { cn } from '@/utils/cn';
 import { CreateProfileModal } from '@/components/profiles/CreateProfileModal';
 import { ProfileManagerModal } from '@/components/profiles/ProfileManagerModal';
+import { SignOutConfirmDialog } from '@/components/layout/SignOutConfirmDialog';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -39,12 +40,28 @@ export function Sidebar() {
   const tokenExpiresAt = useFinanceStore((s) => s.tokenExpiresAt);
   const syncMeta = useFinanceStore((s) => s.syncMeta);
   const disconnectGoogleDrive = useFinanceStore((s) => s.disconnectGoogleDrive);
+  const getUnsyncedProfiles = useFinanceStore((s) => s.getUnsyncedProfiles);
   const profilesRegistry = useFinanceStore((s) => s.profilesRegistry);
   const activeProfileId = useFinanceStore((s) => s.activeProfileId);
   const switchProfile = useFinanceStore((s) => s.switchProfile);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [managerModalOpen, setManagerModalOpen] = useState(false);
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
+  const [unsyncedOnSignOut, setUnsyncedOnSignOut] = useState<
+    Array<{ id: string; name: string; currency: string }>
+  >([]);
+
+  const handleSignOutClick = async () => {
+    const unsynced = await getUnsyncedProfiles();
+    if (unsynced.length > 0) {
+      setUnsyncedOnSignOut(unsynced);
+      setSignOutConfirmOpen(true);
+      return;
+    }
+    await disconnectGoogleDrive(true);
+    navigate('/login');
+  };
 
   const activeProfiles = useMemo(
     () => profilesRegistry.profiles.filter((p) => !p.isDeleted),
@@ -262,11 +279,7 @@ export function Sidebar() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  void disconnectGoogleDrive(true).then(() => {
-                    navigate('/login');
-                  });
-                }}
+                onClick={() => void handleSignOutClick()}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-rose-600 dark:text-slate-400 cursor-pointer"
                 title="Sign out"
               >
@@ -311,6 +324,12 @@ export function Sidebar() {
       open={managerModalOpen}
       onOpenChange={setManagerModalOpen}
       onOpenCreate={() => setCreateModalOpen(true)}
+    />
+    <SignOutConfirmDialog
+      open={signOutConfirmOpen}
+      onOpenChange={setSignOutConfirmOpen}
+      unsyncedProfiles={unsyncedOnSignOut}
+      onSignedOut={() => navigate('/login')}
     />
   </>
   );

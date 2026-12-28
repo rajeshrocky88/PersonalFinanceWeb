@@ -828,12 +828,14 @@ export function createFreshProfileDatabase(options: {
   const accounts: Account[] = [];
   const firstAccName = options.firstAccount?.name?.trim();
   if (firstAccName) {
+    const initialBal = roundCurrency(Number(options.firstAccount?.balance) || 0);
     accounts.push({
       id: createUuid(),
       name: firstAccName,
       type: options.firstAccount?.type ?? 'checking',
       institution: options.firstAccount?.institution?.trim() || '',
-      balance: roundCurrency(Number(options.firstAccount?.balance) || 0),
+      balance: initialBal,
+      openingBalance: initialBal,
       createdAt: nowIso,
       updatedAt: nowIso,
       isDeleted: false,

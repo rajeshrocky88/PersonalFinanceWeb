@@ -55,6 +55,7 @@ export const accountSchema = z.object({
   name: z.string().min(1, 'Account name is required'),
   type: z.enum(ACCOUNT_TYPES),
   balance: z.number(),
+  openingBalance: z.number().optional(),
   institution: z.string().default(''),
   createdAt: z.string(),
   updatedAt: z.string(),
