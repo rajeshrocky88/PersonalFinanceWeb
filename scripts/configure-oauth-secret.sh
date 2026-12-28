@@ -24,6 +24,8 @@ read_env_var() {
 CLIENT_ID="$(read_env_var VITE_GOOGLE_CLIENT_ID)"
 CLIENT_SECRET="$(read_env_var GOOGLE_CLIENT_SECRET)"
 COOKIE_SECRET="$(read_env_var COOKIE_SECRET)"
+GEMINI_API_KEY="$(read_env_var GEMINI_API_KEY)"
+GEMINI_MODEL="$(read_env_var GEMINI_MODEL)"
 
 if [ -z "$CLIENT_ID" ]; then
   echo "Error: VITE_GOOGLE_CLIENT_ID is missing in .env"
@@ -45,10 +47,35 @@ if [ -z "$COOKIE_SECRET" ]; then
   fi
 fi
 
+if [ -z "$GEMINI_API_KEY" ]; then
+  EXISTING_GEMINI_B64="$(kubectl --context kind-ledgerdrive -n ledgerdrive get secret ledgerdrive-oauth -o jsonpath='{.data.GEMINI_API_KEY}' 2>/dev/null || true)"
+  if [ -n "$EXISTING_GEMINI_B64" ]; then
+    GEMINI_API_KEY="$(printf '%s' "$EXISTING_GEMINI_B64" | base64 -d)"
+  fi
+fi
+
+if [ -z "$GEMINI_MODEL" ]; then
+  EXISTING_MODEL_B64="$(kubectl --context kind-ledgerdrive -n ledgerdrive get secret ledgerdrive-oauth -o jsonpath='{.data.GEMINI_MODEL}' 2>/dev/null || true)"
+  if [ -n "$EXISTING_MODEL_B64" ]; then
+    GEMINI_MODEL="$(printf '%s' "$EXISTING_MODEL_B64" | base64 -d)"
+  fi
+fi
+
+SECRET_ARGS=(
+  --from-literal=GOOGLE_CLIENT_ID="$CLIENT_ID"
+  --from-literal=GOOGLE_CLIENT_SECRET="$CLIENT_SECRET"
+  --from-literal=COOKIE_SECRET="$COOKIE_SECRET"
+)
+
+if [ -n "$GEMINI_API_KEY" ]; then
+  SECRET_ARGS+=(--from-literal=GEMINI_API_KEY="$GEMINI_API_KEY")
+fi
+if [ -n "$GEMINI_MODEL" ]; then
+  SECRET_ARGS+=(--from-literal=GEMINI_MODEL="$GEMINI_MODEL")
+fi
+
 kubectl --context kind-ledgerdrive -n ledgerdrive create secret generic ledgerdrive-oauth \
-  --from-literal=GOOGLE_CLIENT_ID="$CLIENT_ID" \
-  --from-literal=GOOGLE_CLIENT_SECRET="$CLIENT_SECRET" \
-  --from-literal=COOKIE_SECRET="$COOKIE_SECRET" \
+  "${SECRET_ARGS[@]}" \
   --dry-run=client -o yaml | kubectl --context kind-ledgerdrive apply -f -
 
 echo "Restarting ledgerdrive deployment to pick up OAuth secret..."

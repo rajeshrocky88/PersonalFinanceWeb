@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import {
   Account,
+  AiSuggestion,
   Budget,
   Category,
   CategoryRule,
@@ -12,6 +13,7 @@ import {
   createUuid,
   DEFAULT_PROFILE_ID,
   FinanceDatabase,
+  getEffectiveTransactionType,
   getTransactionFlowDirection,
   ProfilesRegistry,
   ProfileSummary,
@@ -19,6 +21,13 @@ import {
   RecurringRule,
   Transaction,
 } from '@/types/finance';
+import {
+  categorizeTransactionsWithAgent,
+  fetchAiConfig,
+  HIGH_CONFIDENCE_THRESHOLD,
+  SUGGESTION_MIN_CONFIDENCE,
+  suggestRulePattern,
+} from '@/services/aiCategorizer';
 import {
   advanceRecurringDate,
   computeAccountBalanceDelta,
@@ -85,6 +94,79 @@ export type SyncStatus =
 const THEME_STORAGE_KEY = 'gf_theme';
 const PRIVACY_STORAGE_KEY = 'gf_privacy_mode';
 const ONBOARDING_STORAGE_KEY = 'gf_onboarding_done';
+const AI_AUTO_CATEGORIZE_KEY = 'gf_ai_auto_categorize';
+
+function getInitialAutoCategorize(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+      const saved = localStorage.getItem(AI_AUTO_CATEGORIZE_KEY);
+      if (saved === 'false') return false;
+    }
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+function hasAutoCategorizationSources(state: {
+  aiEnabled: boolean;
+  data: FinanceDatabase;
+}): boolean {
+  if (state.aiEnabled) return true;
+  if ((state.data.categoryRules ?? []).some((r) => !r.isDeleted && r.isActive)) {
+    return true;
+  }
+  let reviewedCount = 0;
+  for (const t of state.data.transactions) {
+    if (!t.isDeleted && t.reviewed && t.type !== 'transfer') {
+      reviewedCount += 1;
+      if (reviewedCount >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function upsertLocalCategoryRule(
+  rules: CategoryRule[],
+  params: {
+    pattern: string;
+    categoryId: string;
+    cleanMerchant?: string;
+    now: string;
+  },
+): CategoryRule[] {
+  const cleanPattern = params.pattern.trim();
+  if (!cleanPattern) return rules;
+  const lower = cleanPattern.toLowerCase();
+  const existingIdx = rules.findIndex(
+    (r) => !r.isDeleted && r.pattern.trim().toLowerCase() === lower,
+  );
+  if (existingIdx >= 0) {
+    return rules.map((r, idx) =>
+      idx === existingIdx
+        ? {
+            ...r,
+            categoryId: params.categoryId,
+            cleanMerchant: params.cleanMerchant?.trim() || r.cleanMerchant,
+            isActive: true,
+            updatedAt: params.now,
+          }
+        : r,
+    );
+  }
+  const created: CategoryRule = {
+    id: createUuid(),
+    pattern: cleanPattern,
+    matchField: 'both',
+    ...(params.cleanMerchant?.trim() ? { cleanMerchant: params.cleanMerchant.trim() } : {}),
+    categoryId: params.categoryId,
+    isActive: true,
+    createdAt: params.now,
+    updatedAt: params.now,
+    isDeleted: false,
+  };
+  return [...rules, created];
+}
 
 function getInitialOnboarding(): boolean {
   try {
@@ -186,6 +268,12 @@ interface FinanceStoreState {
   // Import undo metadata (scoped to current Google account & profile)
   lastImportUndoMeta: { batchId: string; addedCount: number; createdAt: string } | null;
 
+  // AI Categorization state
+  aiEnabled: boolean;
+  aiModel: string | null;
+  aiCategorizing: boolean;
+  autoCategorizeNewTransactions: boolean;
+
   // Lifecycle & UI
   initialize: () => Promise<void>;
   completeOnboarding: () => void;
@@ -274,6 +362,23 @@ interface FinanceStoreState {
   addCategoryRule: (input: Omit<CategoryRule, 'id' | 'createdAt' | 'updatedAt' | 'isDeleted'>) => void;
   updateCategoryRule: (id: string, patch: Partial<CategoryRule>) => void;
   deleteCategoryRule: (id: string) => void;
+
+  // AI Categorization
+  refreshAiConfig: () => Promise<void>;
+  setAutoCategorizeNewTransactions: (enabled: boolean) => void;
+  runAiCategorization: (options?: {
+    month?: string;
+    transactionIds?: string[];
+    includeReviewed?: boolean;
+    silent?: boolean;
+  }) => Promise<{ updatedCount: number; flaggedCount: number }>;
+  approveAiSuggestion: (txId: string, options?: { saveAsRule?: boolean }) => void;
+  correctAiSuggestion: (
+    txId: string,
+    correctedCategoryId: string,
+    options?: { saveAsRule?: boolean; pattern?: string },
+  ) => void;
+  revertAiSuggestion: (txId: string, options?: { saveAsRule?: boolean }) => void;
 
   // Import / Export / Undo
   commitCsvImport: (payload: CsvImportCommitPayload) => Promise<number>;
@@ -557,11 +662,16 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     isSwitchingProfile: false,
     localSaveError: null,
     lastImportUndoMeta: null,
+    aiEnabled: false,
+    aiModel: null,
+    aiCategorizing: false,
+    autoCategorizeNewTransactions: getInitialAutoCategorize(),
 
     initialize: async () => {
       if (get().initialized) return;
       applyThemeClass(get().theme);
       preloadGis();
+      void get().refreshAiConfig();
 
       let registry = loadCachedProfilesRegistry();
       const storedActiveId = loadActiveProfileId() || DEFAULT_PROFILE_ID;
@@ -1322,11 +1432,26 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         categories: prev.categories.map((c) =>
           c.id === id ? { ...c, isDeleted: true, updatedAt: now } : c,
         ),
-        transactions: prev.transactions.map((t) =>
-          t.categoryId === id && !t.isDeleted
-            ? { ...t, categoryId: fallbackId, updatedAt: now }
-            : t,
-        ),
+        transactions: prev.transactions.map((t) => {
+          if (t.isDeleted) return t;
+          const needsCategoryFallback = t.categoryId === id;
+          const needsClearSuggestion = t.aiSuggestion?.suggestedCategoryId === id;
+          const needsNullPrevious = t.aiSuggestion?.previousCategoryId === id;
+          if (!needsCategoryFallback && !needsClearSuggestion && !needsNullPrevious) {
+            return t;
+          }
+          const nextSuggestion = needsClearSuggestion
+            ? null
+            : needsNullPrevious && t.aiSuggestion
+              ? { ...t.aiSuggestion, previousCategoryId: null }
+              : t.aiSuggestion;
+          return {
+            ...t,
+            ...(needsCategoryFallback ? { categoryId: fallbackId } : {}),
+            aiSuggestion: nextSuggestion,
+            updatedAt: now,
+          };
+        }),
         recurringRules: (prev.recurringRules ?? []).map((r) =>
           r.categoryId === id && !r.isDeleted
             ? { ...r, categoryId: fallbackId, updatedAt: now }
@@ -1376,6 +1501,17 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       });
 
       toast.success('Transaction saved');
+      if (
+        tx.type !== 'transfer' &&
+        get().autoCategorizeNewTransactions &&
+        hasAutoCategorizationSources(get())
+      ) {
+        void get().runAiCategorization({
+          transactionIds: [tx.id],
+          includeReviewed: true,
+          silent: true,
+        });
+      }
       return tx;
     },
 
@@ -1666,9 +1802,16 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       const idSet = new Set(ids);
       commitMutation((prev) => ({
         ...prev,
-        transactions: prev.transactions.map((t) =>
-          idSet.has(t.id) ? { ...t, ...patch, updatedAt: now } : t,
-        ),
+        transactions: prev.transactions.map((t) => {
+          if (!idSet.has(t.id)) return t;
+          const finalizeAi =
+            patch.reviewed === true &&
+            t.aiSuggestion?.status === 'pending' &&
+            t.aiSuggestion.applied
+              ? { aiSuggestion: { ...t.aiSuggestion, status: 'approved' as const } }
+              : {};
+          return { ...t, ...patch, ...finalizeAi, updatedAt: now };
+        }),
       }));
       toast.success(`Updated ${ids.length} transactions`);
     },
@@ -1731,11 +1874,18 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         transactions: prev.transactions.map((t) => {
           if (t.id !== id) return t;
           const nextReviewed = !t.reviewed;
+          const nextAiSuggestion =
+            nextReviewed &&
+            t.aiSuggestion?.status === 'pending' &&
+            t.aiSuggestion.applied
+              ? { ...t.aiSuggestion, status: 'approved' as const }
+              : t.aiSuggestion;
           return {
             ...t,
             reviewed: nextReviewed,
             reviewedAt: nextReviewed ? now : null,
             reviewedBy: nextReviewed ? 'Web' : null,
+            ...(nextAiSuggestion !== t.aiSuggestion ? { aiSuggestion: nextAiSuggestion } : {}),
             updatedAt: now,
           };
         }),
@@ -1947,6 +2097,335 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       toast.success('Auto-categorization rule deleted');
     },
 
+    refreshAiConfig: async () => {
+      const cfg = await fetchAiConfig();
+      set({
+        aiEnabled: cfg.enabled,
+        aiModel: cfg.model,
+      });
+    },
+
+    setAutoCategorizeNewTransactions: (enabled) => {
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+          localStorage.setItem(AI_AUTO_CATEGORIZE_KEY, String(enabled));
+        }
+      } catch {
+        // ignore
+      }
+      set({ autoCategorizeNewTransactions: enabled });
+    },
+
+    runAiCategorization: async (options) => {
+      const stateAtStart = get();
+      if (stateAtStart.isSwitchingProfile) {
+        return { updatedCount: 0, flaggedCount: 0 };
+      }
+
+      const genAtStart = sessionGeneration;
+      const profileIdAtStart = stateAtStart.activeProfileId;
+      const activeCatMap = new Map(
+        stateAtStart.data.categories.filter((c) => !c.isDeleted).map((c) => [c.id, c]),
+      );
+
+      const targetIdSet = options?.transactionIds
+        ? new Set(options.transactionIds)
+        : null;
+      const targetMonth = options?.month ?? stateAtStart.selectedMonth;
+      const includeReviewed = Boolean(options?.includeReviewed);
+
+      const candidates = stateAtStart.data.transactions.filter((t) => {
+        if (t.isDeleted) return false;
+        const cat = activeCatMap.get(t.categoryId);
+        if (getEffectiveTransactionType(t, cat) === 'transfer') return false;
+        if (targetIdSet) {
+          if (!targetIdSet.has(t.id)) return false;
+        } else {
+          if (!t.date.startsWith(targetMonth)) return false;
+        }
+        if (!includeReviewed && t.reviewed) return false;
+        if (
+          !includeReviewed &&
+          t.aiSuggestion &&
+          (t.aiSuggestion.status === 'approved' || t.aiSuggestion.status === 'rejected')
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      if (candidates.length === 0) {
+        if (!options?.silent) {
+          toast.info(
+            targetIdSet
+              ? 'No eligible transactions to categorize.'
+              : `No unreviewed transactions found in ${targetMonth}.`,
+          );
+        }
+        return { updatedCount: 0, flaggedCount: 0 };
+      }
+
+      set({ aiCategorizing: true });
+      try {
+        const { suggestionsByTxId, stats } = await categorizeTransactionsWithAgent({
+          candidates,
+          allTransactions: stateAtStart.data.transactions,
+          categories: stateAtStart.data.categories,
+          categoryRules: stateAtStart.data.categoryRules ?? [],
+          currency: stateAtStart.data.metadata.currency || 'USD',
+          aiEnabled: stateAtStart.aiEnabled,
+          aiModel: stateAtStart.aiModel,
+        });
+
+        const current = get();
+        if (
+          sessionGeneration !== genAtStart ||
+          current.activeProfileId !== profileIdAtStart ||
+          current.isSwitchingProfile
+        ) {
+          return { updatedCount: 0, flaggedCount: 0 };
+        }
+
+        const now = new Date().toISOString();
+        let updatedCount = 0;
+        let flaggedCount = 0;
+        const currentActiveCatIds = new Set(
+          current.data.categories.filter((c) => !c.isDeleted).map((c) => c.id),
+        );
+
+        commitMutation((prev) => {
+          let changed = false;
+          const nextTransactions = prev.transactions.map((tx) => {
+            const outcome = suggestionsByTxId.get(tx.id);
+            if (!outcome || !currentActiveCatIds.has(outcome.categoryId)) return tx;
+            if (outcome.confidence < SUGGESTION_MIN_CONFIDENCE) return tx;
+
+            const categoryDiffers = outcome.categoryId !== tx.categoryId;
+            const cleanMerchant =
+              outcome.cleanMerchant &&
+              outcome.cleanMerchant.trim() &&
+              outcome.cleanMerchant.trim() !== tx.merchant
+                ? outcome.cleanMerchant.trim()
+                : undefined;
+
+            if (!categoryDiffers && !cleanMerchant) {
+              return tx;
+            }
+
+            const isHighConfidence = outcome.confidence >= HIGH_CONFIDENCE_THRESHOLD;
+            changed = true;
+
+            if (isHighConfidence) {
+              updatedCount += 1;
+              flaggedCount += 1;
+              const suggestion: AiSuggestion = {
+                status: 'pending',
+                suggestedCategoryId: outcome.categoryId,
+                previousCategoryId:
+                  tx.aiSuggestion?.previousCategoryId ?? tx.categoryId,
+                ...(cleanMerchant ? { suggestedMerchant: cleanMerchant } : {}),
+                ...(outcome.pattern ? { suggestedPattern: outcome.pattern } : {}),
+                confidence: outcome.confidence,
+                reason: outcome.reason,
+                source: outcome.source,
+                ...(outcome.model ? { model: outcome.model } : {}),
+                applied: true,
+                suggestedAt: now,
+              };
+              return {
+                ...tx,
+                categoryId: outcome.categoryId,
+                ...(cleanMerchant ? { merchant: cleanMerchant } : {}),
+                reviewed: false,
+                reviewedAt: null,
+                reviewedBy: null,
+                aiSuggestion: suggestion,
+                updatedAt: now,
+              };
+            }
+
+            flaggedCount += 1;
+            const suggestion: AiSuggestion = {
+              status: 'pending',
+              suggestedCategoryId: outcome.categoryId,
+              previousCategoryId: tx.categoryId,
+              ...(cleanMerchant ? { suggestedMerchant: cleanMerchant } : {}),
+              ...(outcome.pattern ? { suggestedPattern: outcome.pattern } : {}),
+              confidence: outcome.confidence,
+              reason: outcome.reason,
+              source: outcome.source,
+              ...(outcome.model ? { model: outcome.model } : {}),
+              applied: false,
+              suggestedAt: now,
+            };
+            return {
+              ...tx,
+              reviewed: false,
+              reviewedAt: null,
+              reviewedBy: null,
+              aiSuggestion: suggestion,
+              updatedAt: now,
+            };
+          });
+
+          if (!changed) return prev;
+          return { ...prev, transactions: nextTransactions };
+        });
+
+        if (!options?.silent) {
+          if (stats.aiError && updatedCount === 0 && flaggedCount === 0) {
+            toast.error(`AI categorization failed: ${stats.aiError}`);
+          } else if (updatedCount > 0 || flaggedCount > 0) {
+            const parts: string[] = [];
+            if (updatedCount > 0) parts.push(`${updatedCount} auto-updated`);
+            const suggestOnly = flaggedCount - updatedCount;
+            if (suggestOnly > 0) parts.push(`${suggestOnly} suggested`);
+            toast.success(`AI Categorize: ${parts.join(', ')} (flagged for review)`);
+          } else {
+            toast.info('All evaluated transactions already match their best category.');
+          }
+        }
+
+        return { updatedCount, flaggedCount };
+      } finally {
+        set({ aiCategorizing: false });
+      }
+    },
+
+    approveAiSuggestion: (txId, options) => {
+      const now = new Date().toISOString();
+      let savedRule = false;
+      commitMutation((prev) => {
+        const tx = prev.transactions.find((t) => t.id === txId && !t.isDeleted);
+        if (!tx || !tx.aiSuggestion) return prev;
+
+        const activeCatIds = new Set(
+          prev.categories.filter((c) => !c.isDeleted).map((c) => c.id),
+        );
+        const targetCategoryId = activeCatIds.has(tx.aiSuggestion.suggestedCategoryId)
+          ? tx.aiSuggestion.suggestedCategoryId
+          : tx.categoryId;
+        const nextMerchant = tx.aiSuggestion.suggestedMerchant?.trim() || tx.merchant;
+
+        let nextRules = prev.categoryRules ?? [];
+        if (options?.saveAsRule) {
+          const pattern =
+            tx.aiSuggestion.suggestedPattern?.trim() ||
+            suggestRulePattern(nextMerchant, tx.originalStatement);
+          if (pattern) {
+            nextRules = upsertLocalCategoryRule(nextRules, {
+              pattern,
+              categoryId: targetCategoryId,
+              cleanMerchant: tx.aiSuggestion.suggestedMerchant?.trim(),
+              now,
+            });
+            savedRule = true;
+          }
+        }
+
+        return {
+          ...prev,
+          categoryRules: nextRules,
+          transactions: prev.transactions.map((t) =>
+            t.id === txId
+              ? {
+                  ...t,
+                  categoryId: targetCategoryId,
+                  merchant: nextMerchant,
+                  reviewed: true,
+                  reviewedAt: now,
+                  reviewedBy: 'Web',
+                  aiSuggestion: {
+                    ...t.aiSuggestion!,
+                    status: 'approved',
+                    applied: true,
+                  },
+                  updatedAt: now,
+                }
+              : t,
+          ),
+        };
+      });
+      toast.success(
+        savedRule
+          ? 'Suggestion approved & saved as local rule'
+          : 'Suggestion approved',
+      );
+    },
+
+    correctAiSuggestion: (txId, correctedCategoryId, options) => {
+      const now = new Date().toISOString();
+      let savedRule = false;
+      commitMutation((prev) => {
+        const tx = prev.transactions.find((t) => t.id === txId && !t.isDeleted);
+        if (!tx) return prev;
+        const isValidCat = prev.categories.some(
+          (c) => !c.isDeleted && c.id === correctedCategoryId,
+        );
+        if (!isValidCat) return prev;
+
+        let nextRules = prev.categoryRules ?? [];
+        if (options?.saveAsRule) {
+          const pattern =
+            options.pattern?.trim() ||
+            tx.aiSuggestion?.suggestedPattern?.trim() ||
+            suggestRulePattern(tx.merchant, tx.originalStatement);
+          if (pattern) {
+            nextRules = upsertLocalCategoryRule(nextRules, {
+              pattern,
+              categoryId: correctedCategoryId,
+              now,
+            });
+            savedRule = true;
+          }
+        }
+
+        return {
+          ...prev,
+          categoryRules: nextRules,
+          transactions: prev.transactions.map((t) =>
+            t.id === txId
+              ? {
+                  ...t,
+                  categoryId: correctedCategoryId,
+                  reviewed: true,
+                  reviewedAt: now,
+                  reviewedBy: 'Web',
+                  ...(t.aiSuggestion
+                    ? {
+                        aiSuggestion: {
+                          ...t.aiSuggestion,
+                          status: 'rejected' as const,
+                          applied: false,
+                        },
+                      }
+                    : {}),
+                  updatedAt: now,
+                }
+              : t,
+          ),
+        };
+      });
+      toast.success(
+        savedRule
+          ? 'Category corrected & saved as local rule'
+          : 'Category corrected',
+      );
+    },
+
+    revertAiSuggestion: (txId, options) => {
+      const state = get();
+      const tx = state.data.transactions.find((t) => t.id === txId && !t.isDeleted);
+      const prevCatId = tx?.aiSuggestion?.previousCategoryId;
+      if (!tx || !prevCatId) return;
+      const isValid = state.data.categories.some((c) => !c.isDeleted && c.id === prevCatId);
+      if (!isValid) {
+        toast.error('Previous category is no longer active');
+        return;
+      }
+      get().correctAiSuggestion(txId, prevCatId, options);
+    },
+
     commitCsvImport: async (payload) => {
       const stateBefore = get();
       const scopeKey = getUndoScopeKey(
@@ -2118,9 +2597,32 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         },
       });
 
+      const currentMonth = format(new Date(), 'yyyy-MM');
+      const selectedMonth = get().selectedMonth;
+      const recentIds = get()
+        .data.transactions.filter(
+          (t) =>
+            !t.isDeleted &&
+            t.importBatchId === batchId &&
+            t.type !== 'transfer' &&
+            (t.date.startsWith(currentMonth) || t.date.startsWith(selectedMonth)),
+        )
+        .map((t) => t.id);
+
       toast.success(
         `Import completed — ${payload.rows.length} added, ${payload.duplicatesSkipped} duplicates skipped`,
       );
+      if (
+        recentIds.length > 0 &&
+        get().autoCategorizeNewTransactions &&
+        hasAutoCategorizationSources(get())
+      ) {
+        void get().runAiCategorization({
+          transactionIds: recentIds,
+          includeReviewed: false,
+          silent: true,
+        });
+      }
       return payload.rows.length;
     },
 
@@ -2597,6 +3099,18 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
                 result.mobileImportedCount === 1 ? 'transaction' : 'transactions'
               }`,
             );
+            if (
+              result.mobileImportedIds &&
+              result.mobileImportedIds.length > 0 &&
+              get().autoCategorizeNewTransactions &&
+              hasAutoCategorizationSources(get())
+            ) {
+              void get().runAiCategorization({
+                transactionIds: result.mobileImportedIds,
+                includeReviewed: true,
+                silent: true,
+              });
+            }
           } else if (result.mergedFromRemote && result.remoteWinsCount > 0) {
             toast.info(`Synced with Drive (merged ${result.remoteWinsCount} remote updates)`);
           } else if (showSuccessToast) {

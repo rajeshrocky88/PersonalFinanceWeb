@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -54,6 +55,14 @@ export function SettingsPage() {
   const deleteCategoryRule = useFinanceStore((s) => s.deleteCategoryRule);
   const addRecurringRule = useFinanceStore((s) => s.addRecurringRule);
   const deleteRecurringRule = useFinanceStore((s) => s.deleteRecurringRule);
+  const aiEnabled = useFinanceStore((s) => s.aiEnabled);
+  const aiModel = useFinanceStore((s) => s.aiModel);
+  const autoCategorizeNewTransactions = useFinanceStore(
+    (s) => s.autoCategorizeNewTransactions,
+  );
+  const setAutoCategorizeNewTransactions = useFinanceStore(
+    (s) => s.setAutoCategorizeNewTransactions,
+  );
   const profilesRegistry = useFinanceStore((s) => s.profilesRegistry);
   const activeProfileId = useFinanceStore((s) => s.activeProfileId);
   const switchProfile = useFinanceStore((s) => s.switchProfile);
@@ -372,6 +381,45 @@ export function SettingsPage() {
               ))}
             </Select>
           </div>
+        </CardContent>
+      </Card>
+
+      {/* AI Transaction Categorization */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-5 w-5 text-violet-600" />
+            <div>
+              <CardTitle className="text-base">AI Transaction Categorization</CardTitle>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Checks local rules and reviewed history first, then batches new merchants to
+                Gemini and flags high-confidence updates for review.
+              </p>
+            </div>
+          </div>
+          <Badge variant={aiEnabled ? 'success' : 'neutral'}>
+            {aiEnabled
+              ? `Gemini Connected · ${aiModel || 'gemini-2.5-flash'}`
+              : 'Local Rules & History'}
+          </Badge>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoCategorizeNewTransactions}
+              onChange={(e) => setAutoCategorizeNewTransactions(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300"
+            />
+            <span>Auto-categorize newly added, CSV-imported, and mobile-synced transactions</span>
+          </label>
+          {!aiEnabled && (
+            <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-400">
+              To enable Gemini AI suggestions, add <code className="font-mono">GEMINI_API_KEY</code>{' '}
+              to your <code className="font-mono">.env</code> file and run{' '}
+              <code className="font-mono">./scripts/configure-oauth-secret.sh</code>.
+            </p>
+          )}
         </CardContent>
       </Card>
 

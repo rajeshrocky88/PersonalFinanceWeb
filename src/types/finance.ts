@@ -32,6 +32,28 @@ export const RECURRING_FREQUENCIES = [
 ] as const;
 export type RecurringFrequency = (typeof RECURRING_FREQUENCIES)[number];
 
+export const AI_SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type AiSuggestionStatus = (typeof AI_SUGGESTION_STATUSES)[number];
+
+export const AI_SUGGESTION_SOURCES = ['rule', 'history', 'ai'] as const;
+export type AiSuggestionSource = (typeof AI_SUGGESTION_SOURCES)[number];
+
+export const aiSuggestionSchema = z.object({
+  status: z.enum(AI_SUGGESTION_STATUSES).default('pending'),
+  suggestedCategoryId: z.string(),
+  previousCategoryId: z.string().nullable().default(null),
+  suggestedMerchant: z.string().optional(),
+  suggestedPattern: z.string().optional(),
+  confidence: z.number().min(0).max(1),
+  reason: z.string().default(''),
+  source: z.enum(AI_SUGGESTION_SOURCES).default('ai'),
+  model: z.string().optional(),
+  applied: z.boolean().default(false),
+  suggestedAt: z.string(),
+});
+
+export type AiSuggestion = z.infer<typeof aiSuggestionSchema>;
+
 export const SUPPORTED_CURRENCIES = [
   { code: 'USD', symbol: '$', name: 'US Dollar' },
   { code: 'EUR', symbol: '€', name: 'Euro' },
@@ -111,6 +133,7 @@ export const transactionSchema = z.object({
   transferGroupId: z.string().nullable().optional(),
   importBatchId: z.string().nullable().optional(),
   affectsBalance: z.boolean().optional(),
+  aiSuggestion: aiSuggestionSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   isDeleted: z.boolean().default(false),

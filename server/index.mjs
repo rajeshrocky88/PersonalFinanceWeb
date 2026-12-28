@@ -9,6 +9,11 @@ import {
   sealRefreshSession,
   unsealRefreshSession,
 } from './authCrypto.mjs';
+import {
+  categorizeWithGemini,
+  getAiRuntimeConfig,
+  sanitizeCategorizeRequest,
+} from './aiCategorizer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -26,6 +31,7 @@ const COOKIE_NAME = 'pf_rt';
 const COOKIE_MAX_AGE_SECONDS = 31536000;
 const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const MAX_BODY_BYTES = 16 * 1024;
+const AI_MAX_BODY_BYTES = 64 * 1024;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -98,12 +104,12 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > MAX_BODY_BYTES) {
+    if (total > maxBytes) {
       throw new Error('payload_too_large');
     }
     chunks.push(chunk);
@@ -329,6 +335,47 @@ async function handleAuthLogout(req, res) {
   sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearCookieHeader(req) });
 }
 
+async function handleAiCategorize(req, res) {
+  const aiConfig = getAiRuntimeConfig();
+  if (!aiConfig.enabled) {
+    sendJson(res, 503, {
+      error: 'ai_not_configured',
+      message: 'GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req, AI_MAX_BODY_BYTES);
+  } catch (err) {
+    const status = err instanceof Error && err.message === 'payload_too_large' ? 413 : 400;
+    sendJson(res, status, { error: 'invalid_request' });
+    return;
+  }
+
+  let sanitized;
+  try {
+    sanitized = sanitizeCategorizeRequest(body);
+  } catch (err) {
+    sendJson(res, 400, {
+      error: 'invalid_payload',
+      message: err instanceof Error ? err.message : 'Invalid categorization payload.',
+    });
+    return;
+  }
+
+  try {
+    const output = await categorizeWithGemini(sanitized);
+    sendJson(res, 200, output);
+  } catch (err) {
+    sendJson(res, 502, {
+      error: 'ai_upstream_error',
+      message: err instanceof Error ? err.message : 'Gemini categorization request failed.',
+    });
+  }
+}
+
 async function serveStaticFile(req, res, filePath, isAsset) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
@@ -439,6 +486,24 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/ai/config' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const aiConfig = getAiRuntimeConfig();
+      sendJson(res, 200, {
+        enabled: aiConfig.enabled,
+        model: aiConfig.model,
+      });
+      return;
+    }
+
+    if (pathname === '/api/ai/categorize' && req.method === 'POST') {
+      if (req.headers['x-requested-with'] !== 'XMLHttpRequest') {
+        sendJson(res, 403, { error: 'csrf_header_required' });
+        return;
+      }
+      await handleAiCategorize(req, res);
+      return;
+    }
+
     if (pathname.startsWith('/api/auth/') && req.method === 'POST') {
       if (req.headers['x-requested-with'] !== 'XMLHttpRequest') {
         sendJson(res, 403, { error: 'csrf_header_required' });
@@ -459,13 +524,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith('/api/')) {
-      const knownAuthPaths = new Set([
+      const knownApiPaths = new Set([
         '/api/auth/config',
         '/api/auth/exchange',
         '/api/auth/refresh',
         '/api/auth/logout',
+        '/api/ai/config',
+        '/api/ai/categorize',
       ]);
-      if (knownAuthPaths.has(pathname)) {
+      if (knownApiPaths.has(pathname)) {
         sendJson(res, 405, { error: 'method_not_allowed' });
         return;
       }

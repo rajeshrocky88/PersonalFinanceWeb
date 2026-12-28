@@ -1,18 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  BookmarkPlus,
   CalendarRange,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Circle,
   Filter,
   FolderCog,
+  Loader2,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { useFinanceStore } from '@/store/useFinanceStore';
@@ -67,6 +73,14 @@ export function TransactionsPage() {
   const bulkDeleteTransactions = useFinanceStore((s) => s.bulkDeleteTransactions);
   const lastImportUndoMeta = useFinanceStore((s) => s.lastImportUndoMeta);
   const undoLastImport = useFinanceStore((s) => s.undoLastImport);
+  const selectedMonth = useFinanceStore((s) => s.selectedMonth);
+  const aiEnabled = useFinanceStore((s) => s.aiEnabled);
+  const aiModel = useFinanceStore((s) => s.aiModel);
+  const aiCategorizing = useFinanceStore((s) => s.aiCategorizing);
+  const runAiCategorization = useFinanceStore((s) => s.runAiCategorization);
+  const approveAiSuggestion = useFinanceStore((s) => s.approveAiSuggestion);
+  const correctAiSuggestion = useFinanceStore((s) => s.correctAiSuggestion);
+  const revertAiSuggestion = useFinanceStore((s) => s.revertAiSuggestion);
 
   const [search, setSearch] = useState('');
   const [monthFilter, setMonthFilter] = useState(
@@ -96,8 +110,14 @@ export function TransactionsPage() {
     const t = searchParams.get('type');
     return t === 'debit' || t === 'credit' || t === 'transfer' ? t : 'all';
   });
-  const [reviewFilter, setReviewFilter] = useState<'all' | 'needs_review' | 'pending'>(
-    (searchParams.get('status') as 'all' | 'needs_review' | 'pending') ?? 'all',
+  const [reviewFilter, setReviewFilter] = useState<
+    'all' | 'needs_review' | 'ai_flagged' | 'pending'
+  >(
+    (searchParams.get('status') as
+      | 'all'
+      | 'needs_review'
+      | 'ai_flagged'
+      | 'pending') ?? 'all',
   );
   const [includeTransfersInTypeFilter, setIncludeTransfersInTypeFilter] = useState(
     () => searchParams.get('includeTransfers') === '1',
@@ -115,6 +135,9 @@ export function TransactionsPage() {
   const [catModalOpen, setCatModalOpen] = useState(false);
   const [pendingDeleteTx, setPendingDeleteTx] = useState<Transaction | null>(null);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
+  const [correctingTxId, setCorrectingTxId] = useState<string | null>(null);
+  const [correctionCatId, setCorrectionCatId] = useState('');
+  const [correctionSaveRule, setCorrectionSaveRule] = useState(true);
 
   const prevSearchParamsRef = useRef(searchParams.toString());
 
@@ -150,7 +173,9 @@ export function TransactionsPage() {
     setAccountFilter(a ?? 'all');
     setCategoryFilter(c ?? 'all');
     setTypeFilter(t === 'debit' || t === 'credit' || t === 'transfer' ? t : 'all');
-    setReviewFilter(st === 'needs_review' || st === 'pending' ? st : 'all');
+    setReviewFilter(
+      st === 'needs_review' || st === 'ai_flagged' || st === 'pending' ? st : 'all',
+    );
     setIncludeTransfersInTypeFilter(incTransfers);
     setPage(1);
   }, [searchParams]);
@@ -172,6 +197,11 @@ export function TransactionsPage() {
 
   const needsReviewCount = useMemo(
     () => transactions.filter((t) => !t.reviewed).length,
+    [transactions],
+  );
+
+  const aiFlaggedCount = useMemo(
+    () => transactions.filter((t) => t.aiSuggestion?.status === 'pending').length,
     [transactions],
   );
 
@@ -198,6 +228,9 @@ export function TransactionsPage() {
           }
         }
         if (reviewFilter === 'needs_review' && t.reviewed) return false;
+        if (reviewFilter === 'ai_flagged' && t.aiSuggestion?.status !== 'pending') {
+          return false;
+        }
         if (reviewFilter === 'pending' && !t.pending) return false;
         if (q) {
           const hay = [
@@ -322,6 +355,25 @@ export function TransactionsPage() {
           <button
             type="button"
             onClick={() => {
+              setReviewFilter(reviewFilter === 'ai_flagged' ? 'all' : 'ai_flagged');
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+              reviewFilter === 'ai_flagged'
+                ? 'border-violet-400 bg-violet-50 text-violet-800 dark:border-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-violet-500" />
+            AI Flagged
+            <span className="rounded-full bg-violet-200/80 px-1.5 py-0.5 text-[10px] font-bold text-violet-900 dark:bg-violet-900 dark:text-violet-200">
+              {aiFlaggedCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setReviewFilter(reviewFilter === 'pending' ? 'all' : 'pending');
               setPage(1);
             }}
@@ -348,6 +400,28 @@ export function TransactionsPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={aiCategorizing}
+            onClick={() =>
+              void runAiCategorization({
+                month: monthFilter !== 'all' ? monthFilter : selectedMonth,
+              })
+            }
+            title={
+              aiEnabled
+                ? `Categorize ${monthFilter !== 'all' ? monthFilter : selectedMonth} using local rules, history & Gemini (${aiModel || 'gemini-2.5-flash'})`
+                : `Categorize ${monthFilter !== 'all' ? monthFilter : selectedMonth} using local rules & reviewed history`
+            }
+          >
+            {aiCategorizing ? (
+              <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
+            ) : (
+              <Sparkles className="h-4 w-4 text-violet-600" />
+            )}
+            AI Categorize ({monthFilter !== 'all' ? monthFilter : selectedMonth})
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setCatModalOpen(true)}>
             <FolderCog className="h-4 w-4" />
             Manage Categories
@@ -626,7 +700,7 @@ export function TransactionsPage() {
                         <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
                           {acc?.name ?? 'Unknown'}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="px-4 py-3">
                           {cat ? (
                             <span
                               className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
@@ -641,6 +715,139 @@ export function TransactionsPage() {
                           ) : (
                             <Badge variant="neutral">Uncategorized</Badge>
                           )}
+
+                          {tx.aiSuggestion?.status === 'pending' && (() => {
+                            const ai = tx.aiSuggestion;
+                            const prevCat = ai.previousCategoryId
+                              ? categoryMap.get(ai.previousCategoryId)
+                              : undefined;
+                            const sugCat = categoryMap.get(ai.suggestedCategoryId);
+                            const pct = Math.round(ai.confidence * 100);
+                            const sourceLabel =
+                              ai.source === 'rule'
+                                ? 'Rule'
+                                : ai.source === 'history'
+                                  ? 'History'
+                                  : `AI ${pct}%`;
+                            const isCorrecting = correctingTxId === tx.id;
+
+                            return (
+                              <div className="mt-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span
+                                    title={ai.reason || 'AI categorization suggestion'}
+                                    className="inline-flex items-center gap-1 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800 dark:bg-violet-950/70 dark:text-violet-300"
+                                  >
+                                    <Sparkles className="h-2.5 w-2.5" />
+                                    {sourceLabel}
+                                  </span>
+                                  {ai.applied && prevCat ? (
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      Was: {prevCat.name}
+                                    </span>
+                                  ) : !ai.applied && sugCat ? (
+                                    <span className="text-[10px] text-violet-700 dark:text-violet-300">
+                                      Suggests: {sugCat.name}
+                                    </span>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    onClick={() => approveAiSuggestion(tx.id)}
+                                    title="Approve suggestion"
+                                    aria-label="Approve AI suggestion"
+                                    className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50 cursor-pointer"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      approveAiSuggestion(tx.id, { saveAsRule: true })
+                                    }
+                                    title="Approve & save as local rule ($0 future matches)"
+                                    aria-label="Approve and save local rule"
+                                    className="rounded p-0.5 text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50 cursor-pointer"
+                                  >
+                                    <BookmarkPlus className="h-3.5 w-3.5" />
+                                  </button>
+                                  {ai.applied && prevCat && (
+                                    <button
+                                      type="button"
+                                      onClick={() => revertAiSuggestion(tx.id)}
+                                      title={`Revert to ${prevCat.name}`}
+                                      aria-label="Revert AI category change"
+                                      className="rounded p-0.5 text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/50 cursor-pointer"
+                                    >
+                                      <Undo2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isCorrecting) {
+                                        setCorrectingTxId(null);
+                                      } else {
+                                        setCorrectingTxId(tx.id);
+                                        setCorrectionCatId(
+                                          ai.previousCategoryId || tx.categoryId,
+                                        );
+                                        setCorrectionSaveRule(true);
+                                      }
+                                    }}
+                                    title="Pick different category"
+                                    aria-label="Correct category"
+                                    className="rounded p-0.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+
+                                {isCorrecting && (
+                                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800/80">
+                                    <Select
+                                      value={correctionCatId}
+                                      onChange={(e) => setCorrectionCatId(e.target.value)}
+                                      aria-label="Corrected category"
+                                      className="h-7 w-36 px-1.5 text-[11px]"
+                                    >
+                                      {categories
+                                        .filter((c) => c.type !== 'transfer')
+                                        .map((c) => (
+                                          <option key={c.id} value={c.id}>
+                                            {c.name}
+                                          </option>
+                                        ))}
+                                    </Select>
+                                    <label className="flex items-center gap-1 text-[10px] text-slate-600 dark:text-slate-300">
+                                      <input
+                                        type="checkbox"
+                                        checked={correctionSaveRule}
+                                        onChange={(e) =>
+                                          setCorrectionSaveRule(e.target.checked)
+                                        }
+                                        className="h-3 w-3 rounded"
+                                      />
+                                      Save rule
+                                    </label>
+                                    <Button
+                                      size="sm"
+                                      className="h-6 px-2 text-[10px]"
+                                      onClick={() => {
+                                        if (correctionCatId) {
+                                          correctAiSuggestion(tx.id, correctionCatId, {
+                                            saveAsRule: correctionSaveRule,
+                                          });
+                                        }
+                                        setCorrectingTxId(null);
+                                      }}
+                                    >
+                                      Apply
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
                           {effType === 'credit' ? (
@@ -745,6 +952,14 @@ export function TransactionsPage() {
                                     External ID:{' '}
                                   </span>
                                   <span className="font-mono">{tx.externalId}</span>
+                                </div>
+                              )}
+                              {tx.aiSuggestion?.reason && (
+                                <div>
+                                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                    AI Note:{' '}
+                                  </span>
+                                  {tx.aiSuggestion.reason}
                                 </div>
                               )}
                             </div>

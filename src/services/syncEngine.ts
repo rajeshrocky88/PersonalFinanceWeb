@@ -269,17 +269,25 @@ export function mergeMobileTransactions(
 ): {
   merged: FinanceDatabase;
   importedCount: number;
+  importedIds: string[];
   skippedCount: number;
   unresolvedItems: MobileTransactionItem[];
 } {
   if (!inbox.transactions || inbox.transactions.length === 0) {
-    return { merged: db, importedCount: 0, skippedCount: 0, unresolvedItems: [] };
+    return {
+      merged: db,
+      importedCount: 0,
+      importedIds: [],
+      skippedCount: 0,
+      unresolvedItems: [],
+    };
   }
 
   const now = new Date().toISOString();
   const accounts: Account[] = db.accounts.map((a) => ({ ...a }));
   const categories: Category[] = db.categories.map((c) => ({ ...c }));
   const newTransactions: Transaction[] = [];
+  const importedIds: string[] = [];
   const unresolvedItems: MobileTransactionItem[] = [];
 
   const existingTxIds = new Set(db.transactions.map((t) => t.id));
@@ -556,13 +564,22 @@ export function mergeMobileTransactions(
       }
     }
 
+    if (item.type !== 'transfer') {
+      importedIds.push(item.id);
+    }
     existingTxIds.add(item.id);
     if (item.externalId) existingExternalIds.add(item.externalId);
     importedCount++;
   }
 
   if (importedCount === 0) {
-    return { merged: db, importedCount: 0, skippedCount, unresolvedItems };
+    return {
+      merged: db,
+      importedCount: 0,
+      importedIds: [],
+      skippedCount,
+      unresolvedItems,
+    };
   }
 
   return {
@@ -578,6 +595,7 @@ export function mergeMobileTransactions(
       transactions: [...newTransactions, ...db.transactions],
     },
     importedCount,
+    importedIds,
     skippedCount,
     unresolvedItems,
   };
@@ -594,6 +612,7 @@ export async function syncWithDrive(params: {
   mergedFromRemote: boolean;
   remoteWinsCount: number;
   mobileImportedCount: number;
+  mobileImportedIds: string[];
   mobileInboxDeleted: boolean;
   mobileUnresolvedCount: number;
 }> {
@@ -660,6 +679,7 @@ export async function syncWithDrive(params: {
 
   // Check for mobile transaction inbox file(s) (`mobile_transactions.json` / `mobile_transaction.json`)
   let mobileImportedCount = 0;
+  const mobileImportedIds: string[] = [];
   let mobileInboxDeleted = false;
   let mobileUnresolvedCount = 0;
   const processedInboxFiles: Array<{
@@ -678,6 +698,7 @@ export async function syncWithDrive(params: {
       const mobileMerge = mergeMobileTransactions(dataToSave, inbox);
       dataToSave = mobileMerge.merged;
       mobileImportedCount += mobileMerge.importedCount;
+      mobileImportedIds.push(...mobileMerge.importedIds);
       mobileUnresolvedCount += mobileMerge.unresolvedItems.length;
       processedInboxFiles.push({
         fileId: inboxFile.fileId,
@@ -772,6 +793,7 @@ export async function syncWithDrive(params: {
     mergedFromRemote,
     remoteWinsCount,
     mobileImportedCount,
+    mobileImportedIds,
     mobileInboxDeleted,
     mobileUnresolvedCount,
   };
