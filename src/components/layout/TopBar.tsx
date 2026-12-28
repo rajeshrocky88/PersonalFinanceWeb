@@ -8,7 +8,6 @@ import {
   EyeOff,
   Loader2,
   Moon,
-  Plus,
   RefreshCw,
   Sun,
 } from 'lucide-react';
@@ -28,7 +27,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/settings': 'Settings',
 };
 
-export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
+export function TopBar() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const syncStatus = useFinanceStore((s) => s.syncStatus);
@@ -208,8 +207,6 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
-
-
         </div>
       </header>
 
