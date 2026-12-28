@@ -149,79 +149,76 @@ export function TopBar({ onQuickAdd }: { onQuickAdd: () => void }) {
           )}
         </div>
 
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-        {renderSyncIndicator()}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {renderSyncIndicator()}
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void syncNow({ manual: true })}
-          disabled={syncStatus === 'syncing'}
-          title="Sync Now"
-          className="whitespace-nowrap"
-        >
-          <RefreshCw
-            className={cn('h-3.5 w-3.5', syncStatus === 'syncing' && 'animate-spin')}
-          />
-          <span className="hidden md:inline">Sync Now</span>
-        </Button>
-
-        {syncMeta.userEmail && (
-          <button
-            type="button"
-            onClick={() => navigate('/login')}
-            className="hidden lg:inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
-            title="Switch Google Account"
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void syncNow({ manual: true })}
+            disabled={syncStatus === 'syncing'}
+            title="Sync Now"
+            className="whitespace-nowrap"
           >
-            {syncMeta.userPicture && (
-              <img
-                src={syncMeta.userPicture}
-                alt={syncMeta.userName ?? syncMeta.userEmail}
-                referrerPolicy="no-referrer"
-                className="h-4 w-4 rounded-full"
-              />
-            )}
-            <span className="max-w-[140px] truncate">{syncMeta.userEmail}</span>
-          </button>
-        )}
+            <RefreshCw
+              className={cn('h-3.5 w-3.5', syncStatus === 'syncing' && 'animate-spin')}
+            />
+            <span className="hidden md:inline">Sync Now</span>
+          </Button>
 
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={togglePrivacyMode}
-          title={privacyMode ? 'Show amounts (Shift+P)' : 'Hide amounts (Shift+P)'}
-          aria-label="Toggle privacy mode"
-        >
-          {privacyMode ? (
-            <EyeOff className="h-4 w-4 text-amber-500" />
-          ) : (
-            <Eye className="h-4 w-4" />
+          {syncMeta.userEmail && (
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="hidden lg:inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+              title="Switch Google Account"
+            >
+              {syncMeta.userPicture && (
+                <img
+                  src={syncMeta.userPicture}
+                  alt={syncMeta.userName ?? syncMeta.userEmail}
+                  referrerPolicy="no-referrer"
+                  className="h-4 w-4 rounded-full"
+                />
+              )}
+              <span className="max-w-[140px] truncate">{syncMeta.userEmail}</span>
+            </button>
           )}
-        </Button>
 
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={toggleTheme}
-          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          aria-label="Toggle theme"
-        >
-          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={togglePrivacyMode}
+            title={privacyMode ? 'Show amounts (Shift+P)' : 'Hide amounts (Shift+P)'}
+            aria-label="Toggle privacy mode"
+          >
+            {privacyMode ? (
+              <EyeOff className="h-4 w-4 text-amber-500" />
+            ) : (
+              <Eye className="h-4 w-4" />
+            )}
+          </Button>
 
-        <Button size="sm" onClick={onQuickAdd} className="whitespace-nowrap">
-          <Plus className="h-4 w-4" />
-          <span className="hidden sm:inline">Add Transaction</span>
-        </Button>
-      </div>
-    </header>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label="Toggle theme"
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </Button>
 
-    <ProfileManagerModal
-      open={managerOpen}
-      onOpenChange={setManagerOpen}
-      onOpenCreate={() => setCreateOpen(true)}
-    />
-    <CreateProfileModal open={createOpen} onOpenChange={setCreateOpen} />
-  </>
+
+        </div>
+      </header>
+
+      <ProfileManagerModal
+        open={managerOpen}
+        onOpenChange={setManagerOpen}
+        onOpenCreate={() => setCreateOpen(true)}
+      />
+      <CreateProfileModal open={createOpen} onOpenChange={setCreateOpen} />
+    </>
   );
 }
