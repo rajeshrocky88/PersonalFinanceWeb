@@ -338,6 +338,14 @@ interface FinanceStoreState {
     notes?: string;
     pending?: boolean;
   }) => void;
+  payCreditCardBill: (input: {
+    creditCardAccountId: string;
+    fromAccountId: string;
+    amount: number;
+    date: string;
+    notes?: string;
+    pending?: boolean;
+  }) => boolean;
   updateTransaction: (
     id: string,
     patch: Partial<Omit<Transaction, 'id' | 'createdAt'>>,
@@ -1623,6 +1631,169 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       });
 
       toast.success('Transfer recorded');
+    },
+
+    payCreditCardBill: ({
+      creditCardAccountId,
+      fromAccountId,
+      amount,
+      date,
+      notes = '',
+      pending = false,
+    }) => {
+      const absAmount = roundCurrency(Math.abs(amount));
+      if (!Number.isFinite(amount) || absAmount <= 0) {
+        toast.error('Enter a valid positive payment amount');
+        return false;
+      }
+      if (fromAccountId === creditCardAccountId) {
+        toast.error('Source account and credit card must be different');
+        return false;
+      }
+
+      const currentAccounts = get().data.accounts;
+      const fromAcc = currentAccounts.find((a) => !a.isDeleted && a.id === fromAccountId);
+      const creditCard = currentAccounts.find(
+        (a) => !a.isDeleted && a.id === creditCardAccountId,
+      );
+
+      if (!creditCard || creditCard.type !== 'credit_card') {
+        toast.error('Target account must be an active credit card');
+        return false;
+      }
+      if (!fromAcc || (fromAcc.type !== 'checking' && fromAcc.type !== 'savings')) {
+        toast.error('Select a valid checking or savings account');
+        return false;
+      }
+
+      const now = new Date().toISOString();
+      const transferGroupId = createUuid();
+      let recorded = false;
+
+      commitMutation((prev) => {
+        const liveFrom = prev.accounts.find((a) => !a.isDeleted && a.id === fromAccountId);
+        const liveCard = prev.accounts.find(
+          (a) => !a.isDeleted && a.id === creditCardAccountId,
+        );
+        if (
+          !liveFrom ||
+          (liveFrom.type !== 'checking' && liveFrom.type !== 'savings') ||
+          !liveCard ||
+          liveCard.type !== 'credit_card'
+        ) {
+          return prev;
+        }
+
+        const categories = [...prev.categories];
+        let ccPaymentCat =
+          categories.find(
+            (c) =>
+              !c.isDeleted &&
+              c.type === 'transfer' &&
+              c.name.trim().toLowerCase() === 'credit card payment',
+          ) ??
+          categories.find(
+            (c) =>
+              !c.isDeleted &&
+              c.name.trim().toLowerCase() === 'credit card payment',
+          ) ??
+          categories.find(
+            (c) =>
+              !c.isDeleted &&
+              c.type === 'transfer' &&
+              c.name.trim().toLowerCase().includes('credit card'),
+          );
+
+        if (!ccPaymentCat) {
+          ccPaymentCat = {
+            id: createUuid(),
+            name: 'Credit Card Payment',
+            budgetGroup: 'fixed',
+            type: 'transfer',
+            color: '#64748B',
+            icon: 'credit-card',
+            createdAt: now,
+            updatedAt: now,
+            isDeleted: false,
+          };
+          categories.push(ccPaymentCat);
+        }
+
+        const outTx: Transaction = {
+          id: createUuid(),
+          externalId: null,
+          accountId: fromAccountId,
+          categoryId: ccPaymentCat.id,
+          type: 'transfer',
+          transferDirection: 'debit',
+          amount: absAmount,
+          date,
+          merchant: `Credit Card Payment — ${liveCard.name}`,
+          originalStatement: `CREDIT CARD PAYMENT TO ${liveCard.name.toUpperCase()}`,
+          notes,
+          tags: ['credit-card-payment', 'transfer'],
+          owner: 'Personal',
+          pending,
+          reviewed: true,
+          reviewedAt: now,
+          reviewedBy: 'Web',
+          transferGroupId,
+          affectsBalance: true,
+          createdAt: now,
+          updatedAt: now,
+          isDeleted: false,
+        };
+
+        const inTx: Transaction = {
+          id: createUuid(),
+          externalId: null,
+          accountId: creditCardAccountId,
+          categoryId: ccPaymentCat.id,
+          type: 'transfer',
+          transferDirection: 'credit',
+          amount: absAmount,
+          date,
+          merchant: `Payment from ${liveFrom.name}`,
+          originalStatement: `CREDIT CARD PAYMENT FROM ${liveFrom.name.toUpperCase()}`,
+          notes,
+          tags: ['credit-card-payment', 'transfer'],
+          owner: 'Personal',
+          pending,
+          reviewed: true,
+          reviewedAt: now,
+          reviewedBy: 'Web',
+          transferGroupId,
+          affectsBalance: true,
+          createdAt: now,
+          updatedAt: now,
+          isDeleted: false,
+        };
+
+        const accounts = prev.accounts.map((a) => {
+          if (a.id === fromAccountId) {
+            const delta = computeAccountBalanceDelta(a.type, 'transfer', absAmount, 'debit');
+            return { ...a, balance: roundCurrency(a.balance + delta), updatedAt: now };
+          }
+          if (a.id === creditCardAccountId) {
+            const delta = computeAccountBalanceDelta(a.type, 'transfer', absAmount, 'credit');
+            return { ...a, balance: roundCurrency(a.balance + delta), updatedAt: now };
+          }
+          return a;
+        });
+
+        recorded = true;
+        return {
+          ...prev,
+          categories,
+          accounts,
+          transactions: [outTx, inTx, ...prev.transactions],
+        };
+      });
+
+      if (recorded) {
+        toast.success(`Paid ${creditCard.name} from ${fromAcc.name}`);
+      }
+      return recorded;
     },
 
     updateTransaction: (id, patch, autoUpdateBalance = true) => {

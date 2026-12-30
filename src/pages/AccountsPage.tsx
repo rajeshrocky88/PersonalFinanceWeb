@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   Banknote,
   Building2,
   CreditCard,
@@ -20,6 +21,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Money } from '@/components/ui/Money';
 import { AccountFormModal } from '@/components/accounts/AccountFormModal';
+import { PayCreditCardModal } from '@/components/accounts/PayCreditCardModal';
 import { ReconcileModal } from '@/components/accounts/ReconcileModal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
@@ -69,6 +71,7 @@ export function AccountsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [reconcilingAccount, setReconcilingAccount] = useState<Account | null>(null);
+  const [payingCardAccount, setPayingCardAccount] = useState<Account | null>(null);
   const [pendingDeleteAccount, setPendingDeleteAccount] = useState<Account | null>(null);
 
   const pendingDeleteTxCount = useMemo(() => {
@@ -230,16 +233,29 @@ export function AccountsPage() {
                   </div>
                 </CardContent>
 
-                <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 dark:border-slate-800">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setReconcilingAccount(acc)}
-                    className="whitespace-nowrap"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Update Balance
-                  </Button>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {acc.type === 'credit_card' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setPayingCardAccount(acc)}
+                        className="whitespace-nowrap border-blue-200 text-blue-700 hover:bg-blue-50 dark:border-blue-900/60 dark:text-blue-300 dark:hover:bg-blue-950/50"
+                      >
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                        Pay Bill
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setReconcilingAccount(acc)}
+                      className="whitespace-nowrap"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Update Balance
+                    </Button>
+                  </div>
                   <div className="flex items-center gap-1">
                     <Button
                       variant="ghost"
@@ -278,6 +294,11 @@ export function AccountsPage() {
       <ReconcileModal
         account={reconcilingAccount}
         onClose={() => setReconcilingAccount(null)}
+      />
+
+      <PayCreditCardModal
+        account={payingCardAccount}
+        onClose={() => setPayingCardAccount(null)}
       />
 
       <ConfirmDialog
