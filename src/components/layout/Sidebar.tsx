@@ -14,6 +14,7 @@ import {
   Plus,
   Settings,
   SlidersHorizontal,
+  Target,
   Wallet,
 } from 'lucide-react';
 import { useFinanceStore } from '@/store/useFinanceStore';
@@ -29,6 +30,7 @@ const NAV_ITEMS = [
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
+  { to: '/goals', label: 'Goals', icon: Target },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 

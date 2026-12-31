@@ -32,6 +32,20 @@ export const RECURRING_FREQUENCIES = [
 ] as const;
 export type RecurringFrequency = (typeof RECURRING_FREQUENCIES)[number];
 
+export const GOAL_TYPES = ['short_term', 'long_term'] as const;
+export type GoalType = (typeof GOAL_TYPES)[number];
+
+export const GOAL_COLORS = [
+  '#2563EB',
+  '#10B981',
+  '#8B5CF6',
+  '#F59E0B',
+  '#EC4899',
+  '#06B6D4',
+  '#EF4444',
+  '#14B8A6',
+] as const;
+
 export const AI_SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type AiSuggestionStatus = (typeof AI_SUGGESTION_STATUSES)[number];
 
@@ -174,6 +188,32 @@ export const categoryRuleSchema = z.object({
 
 export type CategoryRule = z.infer<typeof categoryRuleSchema>;
 
+export const goalSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1, 'Goal name is required'),
+  type: z.enum(GOAL_TYPES).default('short_term'),
+  targetAmount: z.number().positive('Target amount must be greater than 0'),
+  accountIds: z.array(z.string()).default([]),
+  targetDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Target date must be YYYY-MM-DD')
+    .nullable()
+    .optional()
+    .default(null),
+  monthlyContribution: z.number().min(0).nullable().optional().default(null),
+  expectedAnnualReturn: z.number().min(0).max(50).optional().default(0),
+  color: z.string().default('#2563EB'),
+  icon: z.string().default('target'),
+  notes: z.string().default(''),
+  isCompleted: z.boolean().default(false),
+  completedAt: z.string().nullable().optional().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDeleted: z.boolean().default(false),
+});
+
+export type Goal = z.infer<typeof goalSchema>;
+
 export const financeDatabaseSchema = z.object({
   metadata: financeMetadataSchema,
   accounts: z.array(accountSchema).default([]),
@@ -182,6 +222,7 @@ export const financeDatabaseSchema = z.object({
   transactions: z.array(transactionSchema).default([]),
   recurringRules: z.array(recurringRuleSchema).default([]),
   categoryRules: z.array(categoryRuleSchema).default([]),
+  goals: z.array(goalSchema).default([]),
 });
 
 export type FinanceDatabase = z.infer<typeof financeDatabaseSchema>;
@@ -234,6 +275,7 @@ export function createEmptyDatabase(currency = 'USD'): FinanceDatabase {
     transactions: [],
     recurringRules: [],
     categoryRules: [],
+    goals: [],
   };
 }
 

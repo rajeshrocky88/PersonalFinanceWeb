@@ -24,6 +24,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/transactions': 'Transactions Ledger',
   '/budget': 'Monthly Budget',
   '/reports': 'Reports & Data Portability',
+  '/goals': 'Financial Goals',
   '/settings': 'Settings',
 };
 

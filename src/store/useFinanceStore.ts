@@ -15,6 +15,7 @@ import {
   FinanceDatabase,
   getEffectiveTransactionType,
   getTransactionFlowDirection,
+  Goal,
   ProfilesRegistry,
   ProfileSummary,
   ProfileTemplate,
@@ -33,6 +34,10 @@ import {
   computeAccountBalanceDelta,
   roundCurrency,
 } from '@/utils/calculations';
+import {
+  getAssignedAccountOwnerMap,
+  isGoalEligibleAccount,
+} from '@/utils/goalCalculations';
 import {
   createFreshProfileDatabase,
   createStarterDriveDatabase,
@@ -370,6 +375,21 @@ interface FinanceStoreState {
   addCategoryRule: (input: Omit<CategoryRule, 'id' | 'createdAt' | 'updatedAt' | 'isDeleted'>) => void;
   updateCategoryRule: (id: string, patch: Partial<CategoryRule>) => void;
   deleteCategoryRule: (id: string) => void;
+
+  // Goals
+  addGoal: (
+    input: Omit<
+      Goal,
+      'id' | 'createdAt' | 'updatedAt' | 'isDeleted' | 'isCompleted' | 'completedAt'
+    >,
+  ) => Goal | null;
+  updateGoal: (
+    id: string,
+    patch: Partial<Omit<Goal, 'id' | 'createdAt'>>,
+  ) => boolean;
+  deleteGoal: (id: string) => void;
+  completeGoal: (id: string) => void;
+  reopenGoal: (id: string) => void;
 
   // AI Categorization
   refreshAiConfig: () => Promise<void>;
@@ -1249,6 +1269,15 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             !r.isDeleted && r.accountId === id
               ? { ...r, isDeleted: true, updatedAt: now }
               : r,
+          ),
+          goals: (prev.goals ?? []).map((g) =>
+            !g.isDeleted && g.accountIds.includes(id)
+              ? {
+                  ...g,
+                  accountIds: g.accountIds.filter((accId) => accId !== id),
+                  updatedAt: now,
+                }
+              : g,
           ),
         };
       });
@@ -2266,6 +2295,189 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
         ),
       }));
       toast.success('Auto-categorization rule deleted');
+    },
+
+    addGoal: (input) => {
+      const name = input.name.trim();
+      const targetAmount = roundCurrency(Number(input.targetAmount));
+      if (!name) {
+        toast.error('Goal name is required');
+        return null;
+      }
+      if (!Number.isFinite(targetAmount) || targetAmount <= 0) {
+        toast.error('Target amount must be greater than 0');
+        return null;
+      }
+
+      const state = get();
+      const eligibleIds = new Set(
+        state.data.accounts.filter(isGoalEligibleAccount).map((a) => a.id),
+      );
+      const uniqueAccountIds = Array.from(new Set(input.accountIds)).filter((accId) =>
+        eligibleIds.has(accId),
+      );
+      const ownerMap = getAssignedAccountOwnerMap(state.data.goals ?? []);
+      const conflictId = uniqueAccountIds.find((accId) => ownerMap.has(accId));
+      if (conflictId) {
+        const ownerGoal = ownerMap.get(conflictId);
+        toast.error(
+          `One of the selected accounts is already assigned to "${ownerGoal?.name ?? 'another goal'}"`,
+        );
+        return null;
+      }
+
+      const now = new Date().toISOString();
+      const goal: Goal = {
+        ...input,
+        id: createUuid(),
+        name,
+        targetAmount,
+        accountIds: uniqueAccountIds,
+        monthlyContribution:
+          input.monthlyContribution !== null &&
+          input.monthlyContribution !== undefined &&
+          Number.isFinite(input.monthlyContribution) &&
+          input.monthlyContribution > 0
+            ? roundCurrency(input.monthlyContribution)
+            : null,
+        expectedAnnualReturn:
+          input.expectedAnnualReturn !== undefined &&
+          Number.isFinite(input.expectedAnnualReturn)
+            ? Math.min(50, Math.max(0, roundCurrency(input.expectedAnnualReturn)))
+            : 0,
+        isCompleted: false,
+        completedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        isDeleted: false,
+      };
+
+      commitMutation((prev) => ({
+        ...prev,
+        goals: [...(prev.goals ?? []), goal],
+      }));
+      toast.success(`Goal "${goal.name}" created`);
+      return goal;
+    },
+
+    updateGoal: (id, patch) => {
+      const state = get();
+      const existing = (state.data.goals ?? []).find(
+        (g) => g.id === id && !g.isDeleted,
+      );
+      if (!existing) return false;
+
+      const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+      if (!nextName) {
+        toast.error('Goal name cannot be empty');
+        return false;
+      }
+
+      const nextTarget =
+        patch.targetAmount !== undefined
+          ? roundCurrency(Number(patch.targetAmount))
+          : existing.targetAmount;
+      if (!Number.isFinite(nextTarget) || nextTarget <= 0) {
+        toast.error('Target amount must be greater than 0');
+        return false;
+      }
+
+      let nextAccountIds = existing.accountIds;
+      if (patch.accountIds !== undefined) {
+        const eligibleIds = new Set(
+          state.data.accounts.filter(isGoalEligibleAccount).map((a) => a.id),
+        );
+        nextAccountIds = Array.from(new Set(patch.accountIds)).filter((accId) =>
+          eligibleIds.has(accId),
+        );
+        const ownerMap = getAssignedAccountOwnerMap(state.data.goals ?? [], id);
+        const conflictId = nextAccountIds.find((accId) => ownerMap.has(accId));
+        if (conflictId) {
+          const ownerGoal = ownerMap.get(conflictId);
+          toast.error(
+            `One of the selected accounts is already assigned to "${ownerGoal?.name ?? 'another goal'}"`,
+          );
+          return false;
+        }
+      }
+
+      const now = new Date().toISOString();
+      commitMutation((prev) => ({
+        ...prev,
+        goals: (prev.goals ?? []).map((g) => {
+          if (g.id !== id) return g;
+          return {
+            ...g,
+            ...patch,
+            name: nextName,
+            targetAmount: nextTarget,
+            accountIds: nextAccountIds,
+            monthlyContribution:
+              patch.monthlyContribution !== undefined
+                ? patch.monthlyContribution !== null &&
+                  Number.isFinite(patch.monthlyContribution) &&
+                  patch.monthlyContribution > 0
+                  ? roundCurrency(patch.monthlyContribution)
+                  : null
+                : g.monthlyContribution,
+            expectedAnnualReturn:
+              patch.expectedAnnualReturn !== undefined
+                ? Math.min(50, Math.max(0, roundCurrency(patch.expectedAnnualReturn)))
+                : g.expectedAnnualReturn,
+            updatedAt: now,
+          };
+        }),
+      }));
+      toast.success('Goal updated');
+      return true;
+    },
+
+    deleteGoal: (id) => {
+      const now = new Date().toISOString();
+      commitMutation((prev) => ({
+        ...prev,
+        goals: (prev.goals ?? []).map((g) =>
+          g.id === id ? { ...g, isDeleted: true, updatedAt: now } : g,
+        ),
+      }));
+      toast.success('Goal deleted');
+    },
+
+    completeGoal: (id) => {
+      const now = new Date().toISOString();
+      commitMutation((prev) => ({
+        ...prev,
+        goals: (prev.goals ?? []).map((g) =>
+          g.id === id
+            ? {
+                ...g,
+                isCompleted: true,
+                completedAt: now,
+                accountIds: [],
+                updatedAt: now,
+              }
+            : g,
+        ),
+      }));
+      toast.success('Goal marked completed — assigned accounts are now available');
+    },
+
+    reopenGoal: (id) => {
+      const now = new Date().toISOString();
+      commitMutation((prev) => ({
+        ...prev,
+        goals: (prev.goals ?? []).map((g) =>
+          g.id === id
+            ? {
+                ...g,
+                isCompleted: false,
+                completedAt: null,
+                updatedAt: now,
+              }
+            : g,
+        ),
+      }));
+      toast.success('Goal reopened');
     },
 
     refreshAiConfig: async () => {

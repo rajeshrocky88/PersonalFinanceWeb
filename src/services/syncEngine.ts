@@ -172,6 +172,7 @@ export function mergeFinanceDatabases(
   const tx = mergeRecordsLWW(local.transactions, remote.transactions);
   const rec = mergeRecordsLWW(local.recurringRules ?? [], remote.recurringRules ?? []);
   const rules = mergeRecordsLWW(local.categoryRules ?? [], remote.categoryRules ?? []);
+  const goals = mergeRecordsLWW(local.goals ?? [], remote.goals ?? []);
 
   const remoteWinsCount =
     acc.remoteWinsCount +
@@ -179,7 +180,8 @@ export function mergeFinanceDatabases(
     bud.remoteWinsCount +
     tx.remoteWinsCount +
     rec.remoteWinsCount +
-    rules.remoteWinsCount;
+    rules.remoteWinsCount +
+    goals.remoteWinsCount;
 
   const reconciledAccounts = acc.merged.map((account) => {
     if (account.isDeleted) return account;
@@ -227,6 +229,7 @@ export function mergeFinanceDatabases(
       transactions: tx.merged,
       recurringRules: rec.merged,
       categoryRules: rules.merged,
+      goals: goals.merged,
     },
     remoteWinsCount,
   };

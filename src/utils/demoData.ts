@@ -701,6 +701,7 @@ export function generateDemoDatabase(anchorDate = new Date()): FinanceDatabase {
     transactions,
     recurringRules,
     categoryRules,
+    goals: [],
   };
 }
 
@@ -739,6 +740,7 @@ export function createStarterDriveDatabase(currency = 'USD'): FinanceDatabase {
     transactions: [],
     recurringRules: [],
     categoryRules: [],
+    goals: [],
   };
 }
 
@@ -855,5 +857,6 @@ export function createFreshProfileDatabase(options: {
     transactions: [],
     recurringRules: [],
     categoryRules: [],
+    goals: [],
   };
 }

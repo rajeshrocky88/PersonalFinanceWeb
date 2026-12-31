@@ -15,6 +15,10 @@ import {
   computeYoYComparison,
   roundCurrency,
 } from '@/utils/calculations';
+import {
+  computeGoalProjection,
+  computeGoalsOverview,
+} from '@/utils/goalCalculations';
 import { maskSensitiveDigits, normalizeMerchantKey } from '@/services/aiCategorizer';
 
 export interface CopilotTurn {
@@ -190,6 +194,23 @@ export interface CopilotContext {
     remainingBudgetAfter: number;
     wouldExceedMonthlyBudget: boolean;
   } | null;
+  goalsSummary: {
+    avgMonthlySavings6m: number;
+    unassignedAssetBalance: number;
+    activeGoals: Array<{
+      name: string;
+      type: string;
+      targetAmount: number;
+      currentSaved: number;
+      remainingAmount: number;
+      progressPercent: number;
+      effectiveMonthlyRate: number;
+      projectedDate: string | null;
+      targetDate: string | null;
+      scheduleStatus: string;
+      assignedAccounts: string[];
+    }>;
+  };
 }
 
 const STOPWORDS = new Set([
@@ -800,6 +821,38 @@ export function buildCopilotContext(
     ),
     questionMatches: searchQuestionMatchingTransactions(question, data, selectedMonth),
     whatIfSimulation: computeWhatIfSimulation(question, accountsSummary, currentMonth),
+    goalsSummary: (() => {
+      const overview = computeGoalsOverview(data, selectedMonth);
+      const activeGoals = (data.goals ?? [])
+        .filter((g) => !g.isDeleted && !g.isCompleted)
+        .map((g) => {
+          const proj = computeGoalProjection(
+            g,
+            data.accounts,
+            overview.savingsRate.avgMonthlySavings,
+          );
+          return {
+            name: g.name,
+            type: g.type,
+            targetAmount: g.targetAmount,
+            currentSaved: proj.currentSaved,
+            remainingAmount: proj.remainingAmount,
+            progressPercent: proj.progressPercent,
+            effectiveMonthlyRate: proj.effectiveMonthlyRate,
+            projectedDate: proj.projectedDate,
+            targetDate: g.targetDate ?? null,
+            scheduleStatus: proj.scheduleStatus,
+            assignedAccounts: proj.assignedAccounts.map((a) =>
+              maskSensitiveDigits(a.name),
+            ),
+          };
+        });
+      return {
+        avgMonthlySavings6m: overview.savingsRate.avgMonthlySavings,
+        unassignedAssetBalance: overview.unassignedAssetBalance,
+        activeGoals,
+      };
+    })(),
   };
 }
 
