@@ -64,6 +64,7 @@ import {
 import {
   authenticate,
   clearTokenSession,
+  computeMobileCatalogFingerprint,
   createBackupSnapshot,
   DriveAuthError,
   DriveScopeError,
@@ -77,6 +78,7 @@ import {
   OAuthPrompt,
   preloadGis,
   refreshAccessTokenSilently,
+  saveMobileCatalog,
   saveProfilesRegistryToDrive,
   saveTokenSession,
   signOut,
@@ -421,6 +423,7 @@ interface FinanceStoreState {
   refreshSessionIfNeeded: () => Promise<boolean>;
   disconnectGoogleDrive: (redirectToLogin?: boolean) => Promise<void>;
   syncNow: (options?: { manual?: boolean }) => Promise<void>;
+  syncMobileCatalogNow: () => Promise<boolean>;
   pullFromDrive: () => Promise<void>;
   backupToDrive: () => Promise<void>;
 }
@@ -936,6 +939,14 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       set({ profilesRegistry: nextRegistry });
 
       if (profileId === state.activeProfileId) {
+        if (trimmedName && trimmedName !== existing.name) {
+          const invalidatedMeta: DriveSyncMeta = {
+            ...get().syncMeta,
+            lastMobileCatalogFingerprint: null,
+          };
+          set({ syncMeta: invalidatedMeta });
+          void saveDriveSyncMeta(invalidatedMeta, profileId);
+        }
         if (patch.currency && patch.currency !== state.data.metadata.currency) {
           commitMutation((prev) => ({
             ...prev,
@@ -963,6 +974,9 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       const token = await ensureValidAccessToken();
       if (token) {
         void syncProfilesRegistryWithDrive(token);
+        if (profileId === state.activeProfileId && trimmedName && trimmedName !== existing.name) {
+          void get().syncMobileCatalogNow();
+        }
       }
       toast.success('Profile updated');
     },
@@ -3406,6 +3420,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
               accessToken: snapState.accessToken,
               syncMeta: snapState.syncMeta,
               ...(profileAtStart.id !== DEFAULT_PROFILE_ID ? { profile: profileAtStart } : {}),
+              ...(options?.manual ? { forceRefreshCatalog: true } : {}),
             });
           } catch (innerErr) {
             if (innerErr instanceof DriveAuthError) {
@@ -3418,6 +3433,7 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
                   accessToken: retriedToken,
                   syncMeta: get().syncMeta,
                   ...(profileAtStart.id !== DEFAULT_PROFILE_ID ? { profile: profileAtStart } : {}),
+                  ...(options?.manual ? { forceRefreshCatalog: true } : {}),
                 });
               } else {
                 throw innerErr;
@@ -3539,6 +3555,50 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       return activeSyncPromise;
     },
 
+    syncMobileCatalogNow: async () => {
+      const token = await ensureValidAccessToken();
+      if (!token) {
+        toast.error('Connect Google Drive first');
+        return false;
+      }
+      const state = get();
+      const activeProfile = getActiveProfileSummary(
+        state.profilesRegistry,
+        state.activeProfileId,
+      );
+      const catalogOpts =
+        activeProfile.id !== DEFAULT_PROFILE_ID
+          ? {
+              catalogFileName: activeProfile.mobileCatalogFileName,
+              profileId: activeProfile.id,
+              profileName: activeProfile.name,
+            }
+          : undefined;
+      try {
+        const res = await saveMobileCatalog(token, state.data, catalogOpts);
+        const nextMeta: DriveSyncMeta = {
+          ...get().syncMeta,
+          lastMobileCatalogFingerprint: res.fingerprint,
+        };
+        await saveDriveSyncMeta(nextMeta, state.activeProfileId);
+        set({ syncMeta: nextMeta });
+        toast.success(
+          `Mobile catalog synced (${res.accountCount} accounts, ${res.categoryCount} categories)`,
+        );
+        return true;
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          clearTokenSession();
+          set({ syncStatus: 'auth_expired', accessToken: null, tokenExpiresAt: null });
+          toast.warning('Google Drive session expired');
+          return false;
+        }
+        const message = err instanceof Error ? err.message : 'Failed to sync mobile catalog';
+        toast.error(message);
+        return false;
+      }
+    },
+
     pullFromDrive: async () => {
       if (activeSyncPromise) {
         await activeSyncPromise.catch(() => {});
@@ -3576,6 +3636,27 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
           lastSyncedAt: new Date().toISOString(),
           hasUnsyncedChanges: hasPending,
         };
+        const activeProfile = getActiveProfileSummary(
+          current.profilesRegistry,
+          current.activeProfileId,
+        );
+        const catalogOpts =
+          activeProfile.id !== DEFAULT_PROFILE_ID
+            ? {
+                catalogFileName: activeProfile.mobileCatalogFileName,
+                profileId: activeProfile.id,
+                profileName: activeProfile.name,
+              }
+            : undefined;
+        const catalogFp = computeMobileCatalogFingerprint(nextData, catalogOpts);
+        if (catalogFp !== nextMeta.lastMobileCatalogFingerprint) {
+          try {
+            const catRes = await saveMobileCatalog(token, nextData, catalogOpts);
+            nextMeta.lastMobileCatalogFingerprint = catRes.fingerprint;
+          } catch {
+            // best-effort catalog refresh after pull
+          }
+        }
         await persistProfileState(nextData, nextMeta, current.activeProfileId);
         set({
           data: nextData,

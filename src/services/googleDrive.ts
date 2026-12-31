@@ -957,21 +957,16 @@ export async function deleteDriveFile(accessToken: string, fileId: string): Prom
 }
 
 /**
- * Publishes a lightweight `/PersonalFinanceApp/mobile_catalog.json` (or profile-specific catalog)
- * containing active accounts and categories so a companion mobile app can populate dropdowns.
+ * Builds the deterministic MobileCatalog payload from active accounts & categories.
  */
-export async function saveMobileCatalog(
-  accessToken: string,
+export function buildMobileCatalogPayload(
   data: FinanceDatabase,
   options?: {
-    catalogFileName?: string;
     profileId?: string;
     profileName?: string;
   },
-): Promise<void> {
-  const folderId = await ensureFolder(accessToken, FOLDER_NAME);
-  const catalogFileName = options?.catalogFileName || MOBILE_CATALOG_FILE_NAME;
-  const catalog: MobileCatalog = {
+): MobileCatalog {
+  return {
     schemaVersion: '1.0.0',
     updatedAt: new Date().toISOString(),
     currency: data.metadata.currency || 'USD',
@@ -996,12 +991,52 @@ export async function saveMobileCatalog(
         icon: c.icon,
       })),
   };
+}
+
+/**
+ * Computes a deterministic fingerprint of the mobile catalog fields (excluding `updatedAt`)
+ * so any change to accounts, category icons/colors/names, currency, or profile name triggers a catalog refresh.
+ */
+export function computeMobileCatalogFingerprint(
+  data: FinanceDatabase,
+  options?: {
+    profileId?: string;
+    profileName?: string;
+  },
+): string {
+  const payload = buildMobileCatalogPayload(data, options);
+  return JSON.stringify({
+    currency: payload.currency,
+    profileId: payload.profileId ?? null,
+    profileName: payload.profileName ?? null,
+    accounts: [...payload.accounts].sort((a, b) => a.id.localeCompare(b.id)),
+    categories: [...payload.categories].sort((a, b) => a.id.localeCompare(b.id)),
+  });
+}
+
+/**
+ * Publishes a lightweight `/PersonalFinanceApp/mobile_catalog.json` (or profile-specific catalog)
+ * containing active accounts and categories so a companion mobile app can populate dropdowns.
+ */
+export async function saveMobileCatalog(
+  accessToken: string,
+  data: FinanceDatabase,
+  options?: {
+    catalogFileName?: string;
+    profileId?: string;
+    profileName?: string;
+  },
+): Promise<{ accountCount: number; categoryCount: number; fingerprint: string }> {
+  const folderId = await ensureFolder(accessToken, FOLDER_NAME);
+  const catalogFileName = options?.catalogFileName || MOBILE_CATALOG_FILE_NAME;
+  const catalog = buildMobileCatalogPayload(data, options);
+  const fingerprint = computeMobileCatalogFingerprint(data, options);
 
   const q = encodeURIComponent(
     `name='${catalogFileName}' and '${folderId}' in parents and trashed=false`,
   );
   const searchRes = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime%20desc&fields=files(id)&spaces=drive`,
     accessToken,
   );
   const searchJson = (await searchRes.json()) as {
@@ -1022,6 +1057,12 @@ export async function saveMobileCatalog(
   } else {
     await uploadMultipartJson(accessToken, catalogFileName, folderId, catalog);
   }
+
+  return {
+    accountCount: catalog.accounts.length,
+    categoryCount: catalog.categories.length,
+    fingerprint,
+  };
 }
 
 /**

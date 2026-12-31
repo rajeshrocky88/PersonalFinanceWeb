@@ -12,6 +12,7 @@ import {
   Transaction,
 } from '@/types/finance';
 import {
+  computeMobileCatalogFingerprint,
   deleteDriveFile,
   DriveConflictError,
   DriveNotFoundError,
@@ -609,6 +610,7 @@ export async function syncWithDrive(params: {
   accessToken: string;
   syncMeta: DriveSyncMeta;
   profile?: ProfileSummary;
+  forceRefreshCatalog?: boolean;
 }): Promise<{
   data: FinanceDatabase;
   syncMeta: DriveSyncMeta;
@@ -618,8 +620,9 @@ export async function syncWithDrive(params: {
   mobileImportedIds: string[];
   mobileInboxDeleted: boolean;
   mobileUnresolvedCount: number;
+  mobileCatalogSynced: boolean;
 }> {
-  const { localData, accessToken, syncMeta, profile } = params;
+  const { localData, accessToken, syncMeta, profile, forceRefreshCatalog } = params;
 
   let fileId = syncMeta.fileId;
   let remoteModifiedTime = syncMeta.lastKnownModifiedTime;
@@ -766,20 +769,26 @@ export async function syncWithDrive(params: {
     }
   }
 
-  // Best-effort refresh of lightweight mobile_catalog.json when data changed or file was created
-  if (isNewFile || didUpload) {
+  // Refresh lightweight mobile_catalog.json when data is new, accounts/categories/icons changed, or forced
+  const catalogOptions = profile
+    ? {
+        catalogFileName: profile.mobileCatalogFileName,
+        profileId: profile.id,
+        profileName: profile.name,
+      }
+    : undefined;
+  const catalogFingerprint = computeMobileCatalogFingerprint(dataToSave, catalogOptions);
+  const catalogChanged =
+    catalogFingerprint !== (syncMeta.lastMobileCatalogFingerprint ?? null);
+
+  let nextCatalogFingerprint = syncMeta.lastMobileCatalogFingerprint ?? null;
+  let mobileCatalogSynced = false;
+
+  if (isNewFile || catalogChanged || Boolean(forceRefreshCatalog) || didUpload) {
     try {
-      await saveMobileCatalog(
-        accessToken,
-        dataToSave,
-        profile
-          ? {
-              catalogFileName: profile.mobileCatalogFileName,
-              profileId: profile.id,
-              profileName: profile.name,
-            }
-          : undefined,
-      );
+      await saveMobileCatalog(accessToken, dataToSave, catalogOptions);
+      nextCatalogFingerprint = catalogFingerprint;
+      mobileCatalogSynced = true;
     } catch (err) {
       console.warn('Could not update mobile_catalog.json:', err);
     }
@@ -792,6 +801,7 @@ export async function syncWithDrive(params: {
       fileId,
       lastKnownModifiedTime: savedModifiedTime,
       lastSyncedAt: nowIso,
+      lastMobileCatalogFingerprint: nextCatalogFingerprint,
     },
     mergedFromRemote,
     remoteWinsCount,
@@ -799,5 +809,6 @@ export async function syncWithDrive(params: {
     mobileImportedIds,
     mobileInboxDeleted,
     mobileUnresolvedCount,
+    mobileCatalogSynced,
   };
 }

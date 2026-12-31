@@ -14,6 +14,7 @@ export interface DriveSyncMeta {
   userName?: string | null;
   userPicture?: string | null;
   hasUnsyncedChanges?: boolean;
+  lastMobileCatalogFingerprint?: string | null;
 }
 
 export interface ImportUndoRecord {
@@ -52,6 +53,7 @@ export const EMPTY_DRIVE_SYNC_META: DriveSyncMeta = {
   userName: null,
   userPicture: null,
   hasUnsyncedChanges: false,
+  lastMobileCatalogFingerprint: null,
 };
 
 export function getProfileStorageKey(profileId?: string | null): string {

@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Smartphone,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ export function SettingsPage() {
   const disconnectGoogleDrive = useFinanceStore((s) => s.disconnectGoogleDrive);
   const getUnsyncedProfiles = useFinanceStore((s) => s.getUnsyncedProfiles);
   const syncNow = useFinanceStore((s) => s.syncNow);
+  const syncMobileCatalogNow = useFinanceStore((s) => s.syncMobileCatalogNow);
   const pullFromDrive = useFinanceStore((s) => s.pullFromDrive);
   const backupToDrive = useFinanceStore((s) => s.backupToDrive);
 
@@ -262,6 +264,10 @@ export function SettingsPage() {
                 >
                   <RefreshCw className="h-4 w-4" />
                   Sync Now
+                </Button>
+                <Button variant="outline" onClick={() => void syncMobileCatalogNow()}>
+                  <Smartphone className="h-4 w-4" />
+                  Sync Mobile Catalog
                 </Button>
                 <Button variant="outline" onClick={() => void pullFromDrive()}>
                   <CloudDownload className="h-4 w-4" />
