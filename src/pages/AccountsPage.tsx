@@ -9,13 +9,14 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  TrendingDown,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
 import { useFinanceStore } from '@/store/useFinanceStore';
 import { Account, AccountType, isLiabilityAccount } from '@/types/finance';
-import { computeNetWorth } from '@/utils/calculations';
-import { formatRelativeTime } from '@/utils/formatters';
+import { computeInvestmentPerformance, computeNetWorth } from '@/utils/calculations';
+import { formatPercent, formatRelativeTime } from '@/utils/formatters';
 import { Card, CardContent } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -191,6 +192,7 @@ export function AccountsPage() {
             const meta = TYPE_META[acc.type];
             const Icon = meta.icon;
             const liability = isLiabilityAccount(acc.type);
+            const invPerf = computeInvestmentPerformance(acc);
 
             return (
               <Card key={acc.id} className="flex flex-col justify-between transition hover:shadow-md">
@@ -216,7 +218,11 @@ export function AccountsPage() {
 
                   <div className="mt-5">
                     <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                      {liability ? 'Balance Owed' : 'Current Balance'}
+                      {liability
+                        ? 'Balance Owed'
+                        : acc.type === 'investment'
+                          ? 'Current Account Value'
+                          : 'Current Balance'}
                     </div>
                     <div
                       className={`mt-1 font-display text-2xl font-bold ${
@@ -227,7 +233,44 @@ export function AccountsPage() {
                     >
                       <Money amount={acc.balance} />
                     </div>
-                    <div className="mt-1 text-[11px] text-slate-400">
+                    {invPerf ? (
+                      <div className="mt-2.5 flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs dark:bg-slate-800/60">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Invested: <Money amount={invPerf.investedAmount} />
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
+                            invPerf.gainLoss > 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : invPerf.gainLoss < 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {invPerf.gainLoss > 0 ? (
+                            <TrendingUp className="h-3.5 w-3.5" />
+                          ) : invPerf.gainLoss < 0 ? (
+                            <TrendingDown className="h-3.5 w-3.5" />
+                          ) : null}
+                          <Money amount={invPerf.gainLoss} showSign />
+                          {invPerf.gainLossPercent !== null && (
+                            <span>({formatPercent(invPerf.gainLossPercent, true)})</span>
+                          )}
+                        </span>
+                      </div>
+                    ) : acc.type === 'investment' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAccount(acc);
+                          setFormOpen(true);
+                        }}
+                        className="mt-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                      >
+                        + Add original investment amount
+                      </button>
+                    ) : null}
+                    <div className="mt-1.5 text-[11px] text-slate-400">
                       Updated {formatRelativeTime(acc.updatedAt)}
                     </div>
                   </div>

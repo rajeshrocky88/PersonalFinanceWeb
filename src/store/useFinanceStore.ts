@@ -325,6 +325,7 @@ interface FinanceStoreState {
     newBalance: number,
     createAdjustmentTx: boolean,
     note?: string,
+    updatedInvestedAmount?: number | null,
   ) => void;
 
   // Categories
@@ -1207,11 +1208,19 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
     addAccount: (input) => {
       const now = new Date().toISOString();
       const cleanBalance = roundCurrency(input.balance);
+      const cleanInvested =
+        input.type === 'investment' &&
+        input.investedAmount !== null &&
+        input.investedAmount !== undefined &&
+        Number.isFinite(input.investedAmount)
+          ? roundCurrency(Math.max(0, input.investedAmount))
+          : null;
       const account: Account = {
         ...input,
         id: createUuid(),
         balance: cleanBalance,
         openingBalance: cleanBalance,
+        ...(cleanInvested !== null ? { investedAmount: cleanInvested } : {}),
         createdAt: now,
         updatedAt: now,
         isDeleted: false,
@@ -1242,11 +1251,20 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             );
             nextOpening = roundCurrency(nextBalance - postedSum);
           }
+          const nextInvested =
+            nextType !== 'investment'
+              ? null
+              : patch.investedAmount !== undefined
+                ? patch.investedAmount !== null && Number.isFinite(patch.investedAmount)
+                  ? roundCurrency(Math.max(0, patch.investedAmount))
+                  : null
+                : a.investedAmount;
           return {
             ...a,
             ...patch,
             balance: nextBalance,
             ...(nextOpening !== undefined ? { openingBalance: nextOpening } : {}),
+            ...(nextInvested !== undefined ? { investedAmount: nextInvested } : {}),
             updatedAt: now,
           };
         }),
@@ -1298,7 +1316,13 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
       toast.success('Account and its linked transactions removed');
     },
 
-    reconcileAccountBalance: (accountId, newBalance, createAdjustmentTx, note = '') => {
+    reconcileAccountBalance: (
+      accountId,
+      newBalance,
+      createAdjustmentTx,
+      note = '',
+      updatedInvestedAmount,
+    ) => {
       const now = new Date().toISOString();
       const today = format(new Date(), 'yyyy-MM-dd');
       const targetBalance = roundCurrency(newBalance);
@@ -1320,10 +1344,17 @@ export const useFinanceStore = create<FinanceStoreState>((set, get) => {
             !createAdjustmentTx || diff === 0
               ? roundCurrency(targetBalance - postedSum)
               : a.openingBalance;
+          const nextInvested =
+            a.type === 'investment' && updatedInvestedAmount !== undefined
+              ? updatedInvestedAmount !== null && Number.isFinite(updatedInvestedAmount)
+                ? roundCurrency(Math.max(0, updatedInvestedAmount))
+                : null
+              : a.investedAmount;
           return {
             ...a,
             balance: targetBalance,
             ...(nextOpening !== undefined ? { openingBalance: nextOpening } : {}),
+            ...(nextInvested !== undefined ? { investedAmount: nextInvested } : {}),
             updatedAt: now,
           };
         });

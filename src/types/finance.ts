@@ -92,6 +92,7 @@ export const accountSchema = z.object({
   type: z.enum(ACCOUNT_TYPES),
   balance: z.number(),
   openingBalance: z.number().optional(),
+  investedAmount: z.number().min(0).nullable().optional(),
   institution: z.string().default(''),
   createdAt: z.string(),
   updatedAt: z.string(),

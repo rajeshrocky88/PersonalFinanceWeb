@@ -53,6 +53,37 @@ export function computeAccountBalanceDelta(
   return flow === 'credit' ? roundCurrency(abs) : roundCurrency(-abs);
 }
 
+export interface InvestmentPerformance {
+  investedAmount: number;
+  currentValue: number;
+  gainLoss: number;
+  gainLossPercent: number | null;
+}
+
+export function computeInvestmentPerformance(
+  account: Pick<Account, 'type' | 'balance' | 'investedAmount'>,
+): InvestmentPerformance | null {
+  if (
+    account.type !== 'investment' ||
+    account.investedAmount === null ||
+    account.investedAmount === undefined ||
+    !Number.isFinite(account.investedAmount)
+  ) {
+    return null;
+  }
+  const investedAmount = roundCurrency(account.investedAmount);
+  const currentValue = roundCurrency(account.balance);
+  const gainLoss = roundCurrency(currentValue - investedAmount);
+  const gainLossPercent =
+    investedAmount > 0 ? roundCurrency((gainLoss / investedAmount) * 100) : null;
+  return {
+    investedAmount,
+    currentValue,
+    gainLoss,
+    gainLossPercent,
+  };
+}
+
 export interface NetWorthSummary {
   totalAssets: number;
   totalLiabilities: number;
