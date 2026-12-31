@@ -1,4 +1,9 @@
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+];
 export const MAX_AI_BATCH_ITEMS = 50;
 const MAX_CATEGORIES = 200;
 
@@ -6,9 +11,29 @@ export function getAiRuntimeConfig(env = process.env) {
   const apiKey = typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   const rawModel = typeof env.GEMINI_MODEL === 'string' ? env.GEMINI_MODEL.trim() : '';
   const model = rawModel || DEFAULT_GEMINI_MODEL;
+
+  const rawFallbacks =
+    typeof env.GEMINI_FALLBACK_MODELS === 'string' ? env.GEMINI_FALLBACK_MODELS : '';
+  const configuredFallbacks = rawFallbacks
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+
+  const models = [];
+  const seen = new Set();
+  for (const candidate of [
+    model,
+    ...(configuredFallbacks.length > 0 ? configuredFallbacks : DEFAULT_GEMINI_FALLBACK_MODELS),
+  ]) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    models.push(candidate);
+  }
+
   return {
     enabled: Boolean(apiKey),
     model,
+    models,
     apiKey,
   };
 }
@@ -206,32 +231,105 @@ export function validateGeminiCategorizeResponse(rawText, validCategoryIds, vali
   return validated;
 }
 
+function isRetryableGeminiError(status, message) {
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const lower = String(message || '').toLowerCase();
+  if (
+    (status === 400 || status === 404) &&
+    (lower.includes('no longer available') ||
+      lower.includes('not found') ||
+      lower.includes('high demand'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function waitMs(ms) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function callGeminiGenerateContent({
+  payload,
+  config,
+  fetchImpl = fetch,
+  retryDelayMs = 450,
+  timeoutMs = 25000,
+}) {
+  const models = Array.isArray(config.models) && config.models.length > 0
+    ? config.models
+    : [config.model];
+
+  const attemptSequence = models.length === 1 ? [models[0], models[0]] : models;
+  let lastError = 'Gemini API request failed.';
+
+  for (let i = 0; i < attemptSequence.length; i += 1) {
+    const candidateModel = attemptSequence[i];
+    const hasMoreAttempts = i < attemptSequence.length - 1;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent`;
+
+    const requestInit = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': config.apiKey,
+      },
+      body: JSON.stringify(payload),
+    };
+    if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      requestInit.signal = AbortSignal.timeout(timeoutMs);
+    }
+
+    let response;
+    try {
+      response = await fetchImpl(endpoint, requestInit);
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Network error calling Gemini API.';
+      if (hasMoreAttempts) {
+        await waitMs(retryDelayMs);
+        continue;
+      }
+      throw new Error(lastError);
+    }
+
+    if (response.ok) {
+      const data = await response.json().catch(() => null);
+      return { model: candidateModel, data };
+    }
+
+    const errBody = await response.json().catch(() => ({}));
+    const detail = errBody?.error?.message || `Gemini API returned HTTP ${response.status}`;
+    lastError = detail;
+
+    if (isRetryableGeminiError(response.status, detail) && hasMoreAttempts) {
+      await waitMs(retryDelayMs);
+      continue;
+    }
+
+    throw new Error(detail);
+  }
+
+  throw new Error(lastError);
+}
+
 export async function categorizeWithGemini(input, options = {}) {
   const config = getAiRuntimeConfig(options.env ?? process.env);
   if (!config.enabled || !config.apiKey) {
     throw new Error('ai_not_configured');
   }
 
-  const fetchFn = options.fetchImpl ?? fetch;
   const payload = buildGeminiCategorizePayload(input);
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent`;
-
-  const response = await fetchFn(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': config.apiKey,
-    },
-    body: JSON.stringify(payload),
+  const { model, data } = await callGeminiGenerateContent({
+    payload,
+    config,
+    fetchImpl: options.fetchImpl ?? fetch,
+    retryDelayMs: options.retryDelayMs ?? 450,
+    timeoutMs: options.timeoutMs ?? (options.fetchImpl ? 0 : 25000),
   });
 
-  if (!response.ok) {
-    const errBody = await response.json().catch(() => ({}));
-    const detail = errBody?.error?.message || `Gemini API returned HTTP ${response.status}`;
-    throw new Error(detail);
-  }
-
-  const data = await response.json().catch(() => null);
   const candidateText = data?.candidates?.[0]?.content?.parts
     ?.map((p) => (typeof p?.text === 'string' ? p.text : ''))
     .join('')
@@ -246,7 +344,7 @@ export async function categorizeWithGemini(input, options = {}) {
   );
 
   return {
-    model: config.model,
+    model,
     results,
   };
 }

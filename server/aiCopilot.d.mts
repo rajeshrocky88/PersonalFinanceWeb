@@ -45,5 +45,7 @@ export function askFinanceCopilot(
   options?: {
     env?: Record<string, string | undefined>;
     fetchImpl?: typeof fetch;
+    retryDelayMs?: number;
+    timeoutMs?: number;
   },
 ): Promise<ValidatedCopilotResponse & { model: string }>;

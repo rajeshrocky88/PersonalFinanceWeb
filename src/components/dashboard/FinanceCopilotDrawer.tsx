@@ -260,7 +260,7 @@ export function FinanceCopilotDrawer({
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {aiEnabled
-                  ? `Grounded on ${selectedMonth} & ledger history · ${aiModel || 'gemini-2.5-flash'}`
+                  ? `Grounded on ${selectedMonth} & ledger history · ${aiModel || 'gemini-3.5-flash-lite'}`
                   : 'Gemini API key required'}
               </p>
             </div>

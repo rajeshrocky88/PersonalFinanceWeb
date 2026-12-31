@@ -399,7 +399,7 @@ export function SettingsPage() {
           </div>
           <Badge variant={aiEnabled ? 'success' : 'neutral'}>
             {aiEnabled
-              ? `Gemini Connected · ${aiModel || 'gemini-2.5-flash'}`
+              ? `Gemini Connected · ${aiModel || 'gemini-3.5-flash-lite'}`
               : 'Local Rules & History'}
           </Badge>
         </CardHeader>

@@ -1,4 +1,4 @@
-import { getAiRuntimeConfig } from './aiCategorizer.mjs';
+import { callGeminiGenerateContent, getAiRuntimeConfig } from './aiCategorizer.mjs';
 
 export const COPILOT_MAX_BODY_BYTES = 128 * 1024;
 const MAX_QUESTION_LEN = 600;
@@ -305,26 +305,15 @@ export async function askFinanceCopilot(input, options = {}) {
     throw new Error('ai_not_configured');
   }
 
-  const fetchFn = options.fetchImpl ?? fetch;
   const payload = buildGeminiCopilotPayload(input);
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent`;
-
-  const response = await fetchFn(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': config.apiKey,
-    },
-    body: JSON.stringify(payload),
+  const { model, data } = await callGeminiGenerateContent({
+    payload,
+    config,
+    fetchImpl: options.fetchImpl ?? fetch,
+    retryDelayMs: options.retryDelayMs ?? 450,
+    timeoutMs: options.timeoutMs ?? (options.fetchImpl ? 0 : 25000),
   });
 
-  if (!response.ok) {
-    const errBody = await response.json().catch(() => ({}));
-    const detail = errBody?.error?.message || `Gemini API returned HTTP ${response.status}`;
-    throw new Error(detail);
-  }
-
-  const data = await response.json().catch(() => null);
   const candidateText = data?.candidates?.[0]?.content?.parts
     ?.map((p) => (typeof p?.text === 'string' ? p.text : ''))
     .join('')
@@ -339,7 +328,7 @@ export async function askFinanceCopilot(input, options = {}) {
 
   const result = validateGeminiCopilotResponse(candidateText || '', validCategoryIds);
   return {
-    model: config.model,
+    model,
     ...result,
   };
 }

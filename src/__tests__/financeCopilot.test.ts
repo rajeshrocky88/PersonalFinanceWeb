@@ -283,11 +283,61 @@ describe('Personal Finance Copilot (Ask AI)', () => {
     });
 
     const out = await askFinanceCopilot(sanitized, {
-      env: { GEMINI_API_KEY: 'secret-key', GEMINI_MODEL: 'gemini-2.5-flash' },
+      env: { GEMINI_API_KEY: 'secret-key', GEMINI_MODEL: 'gemini-3.5-flash-lite' },
       fetchImpl: fetchStub as unknown as typeof fetch,
+      retryDelayMs: 0,
     });
-    expect(out.model).toBe('gemini-2.5-flash');
+    expect(out.model).toBe('gemini-3.5-flash-lite');
     expect(out.answer).toBe('Verified answer');
+
+    // Verify automatic failover when primary model returns 503 high demand
+    let attempt = 0;
+    const failoverStub = vi.fn(async (url: string | URL | Request) => {
+      attempt += 1;
+      if (attempt === 1) {
+        expect(String(url)).toContain('gemini-3.5-flash-lite');
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message:
+                'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.',
+            },
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      expect(String(url)).toContain('gemini-3.1-flash-lite');
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      answer: 'Failover succeeded',
+                      highlights: [],
+                      followUps: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const failoverOut = await askFinanceCopilot(sanitized, {
+      env: { GEMINI_API_KEY: 'secret-key' },
+      fetchImpl: failoverStub as unknown as typeof fetch,
+      retryDelayMs: 0,
+    });
+    expect(failoverStub).toHaveBeenCalledTimes(2);
+    expect(failoverOut.model).toBe('gemini-3.1-flash-lite');
+    expect(failoverOut.answer).toBe('Failover succeeded');
   });
 
   it('computes exact MoM drivers, 6-month grocery matrix, subscription price hikes, India transfers, and what-if balance', () => {

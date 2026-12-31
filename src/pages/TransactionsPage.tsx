@@ -414,7 +414,7 @@ export function TransactionsPage() {
             }
             title={
               aiEnabled
-                ? `Categorize ${monthFilter !== 'all' ? monthFilter : selectedMonth} using local rules, history & Gemini (${aiModel || 'gemini-2.5-flash'})`
+                ? `Categorize ${monthFilter !== 'all' ? monthFilter : selectedMonth} using local rules, history & Gemini (${aiModel || 'gemini-3.5-flash-lite'})`
                 : `Categorize ${monthFilter !== 'all' ? monthFilter : selectedMonth} using local rules & reviewed history`
             }
           >
