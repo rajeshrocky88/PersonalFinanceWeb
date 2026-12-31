@@ -53,6 +53,12 @@ const YearReviewModal = lazy(() =>
   })),
 );
 
+const FinanceCopilotDrawer = lazy(() =>
+  import('@/components/dashboard/FinanceCopilotDrawer').then((m) => ({
+    default: m.FinanceCopilotDrawer,
+  })),
+);
+
 export function DashboardPage() {
   const navigate = useNavigate();
   const data = useFinanceStore((s) => s.data);
@@ -60,9 +66,11 @@ export function DashboardPage() {
   const setSelectedMonth = useFinanceStore((s) => s.setSelectedMonth);
   const logRecurringRule = useFinanceStore((s) => s.logRecurringRule);
   const privacyMode = useFinanceStore((s) => s.privacyMode);
+  const aiEnabled = useFinanceStore((s) => s.aiEnabled);
 
   const [trendMode, setTrendMode] = useState<'monthly' | 'daily'>('monthly');
   const [yearReviewOpen, setYearReviewOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const currency = data.metadata.currency;
   const isDecember = selectedMonth.endsWith('-12');
   const selectedYear = Number(selectedMonth.slice(0, 4));
@@ -168,6 +176,35 @@ export function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(true)}
+            className="group relative inline-flex rounded-full p-[1.5px] ai-copilot-btn-ring shadow-sm transition-all duration-300 hover:scale-[1.02] hover:shadow-lg hover:shadow-violet-500/25 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 cursor-pointer"
+            aria-label="Open Personal Finance Copilot"
+          >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-0.5 rounded-full ai-copilot-btn-ring opacity-35 blur-md transition-opacity duration-300 group-hover:opacity-70"
+            />
+            <span className="relative inline-flex items-center gap-2 overflow-hidden rounded-full bg-slate-950 px-3.5 py-1.5 text-xs font-semibold tracking-wide text-white dark:bg-slate-950/95">
+              <span
+                aria-hidden="true"
+                className="ai-copilot-btn-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 -translate-x-[140%] bg-gradient-to-r from-transparent via-white/25 to-transparent"
+              />
+              <Sparkles className="h-3.5 w-3.5 text-violet-300 transition-transform duration-300 group-hover:rotate-12 group-hover:scale-110" />
+              <span className="bg-gradient-to-r from-white via-violet-100 to-cyan-200 bg-clip-text text-transparent">
+                Ask AI
+              </span>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  aiEnabled
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                    : 'bg-cyan-400/80'
+                }`}
+              />
+            </span>
+          </button>
+
           {isDecember && (
             <Button
               size="sm"
@@ -629,6 +666,13 @@ export function DashboardPage() {
             year={selectedYear}
           />
         )}
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <FinanceCopilotDrawer
+          open={copilotOpen}
+          onClose={() => setCopilotOpen(false)}
+        />
       </Suspense>
     </div>
   );

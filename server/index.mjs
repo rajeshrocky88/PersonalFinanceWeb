@@ -14,6 +14,11 @@ import {
   getAiRuntimeConfig,
   sanitizeCategorizeRequest,
 } from './aiCategorizer.mjs';
+import {
+  askFinanceCopilot,
+  COPILOT_MAX_BODY_BYTES,
+  sanitizeCopilotRequest,
+} from './aiCopilot.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -376,6 +381,47 @@ async function handleAiCategorize(req, res) {
   }
 }
 
+async function handleAiCopilot(req, res) {
+  const aiConfig = getAiRuntimeConfig();
+  if (!aiConfig.enabled) {
+    sendJson(res, 503, {
+      error: 'ai_not_configured',
+      message: 'GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req, COPILOT_MAX_BODY_BYTES);
+  } catch (err) {
+    const status = err instanceof Error && err.message === 'payload_too_large' ? 413 : 400;
+    sendJson(res, status, { error: 'invalid_request' });
+    return;
+  }
+
+  let sanitized;
+  try {
+    sanitized = sanitizeCopilotRequest(body);
+  } catch (err) {
+    sendJson(res, 400, {
+      error: 'invalid_payload',
+      message: err instanceof Error ? err.message : 'Invalid copilot request.',
+    });
+    return;
+  }
+
+  try {
+    const output = await askFinanceCopilot(sanitized);
+    sendJson(res, 200, output);
+  } catch (err) {
+    sendJson(res, 502, {
+      error: 'ai_upstream_error',
+      message: err instanceof Error ? err.message : 'Gemini copilot request failed.',
+    });
+  }
+}
+
 async function serveStaticFile(req, res, filePath, isAsset) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
@@ -504,6 +550,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/ai/copilot' && req.method === 'POST') {
+      if (req.headers['x-requested-with'] !== 'XMLHttpRequest') {
+        sendJson(res, 403, { error: 'csrf_header_required' });
+        return;
+      }
+      await handleAiCopilot(req, res);
+      return;
+    }
+
     if (pathname.startsWith('/api/auth/') && req.method === 'POST') {
       if (req.headers['x-requested-with'] !== 'XMLHttpRequest') {
         sendJson(res, 403, { error: 'csrf_header_required' });
@@ -531,6 +586,7 @@ const server = http.createServer(async (req, res) => {
         '/api/auth/logout',
         '/api/ai/config',
         '/api/ai/categorize',
+        '/api/ai/copilot',
       ]);
       if (knownApiPaths.has(pathname)) {
         sendJson(res, 405, { error: 'method_not_allowed' });

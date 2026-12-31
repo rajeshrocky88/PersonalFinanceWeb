@@ -82,7 +82,7 @@ export function TransactionsPage() {
   const correctAiSuggestion = useFinanceStore((s) => s.correctAiSuggestion);
   const revertAiSuggestion = useFinanceStore((s) => s.revertAiSuggestion);
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(searchParams.get('q') ?? '');
   const [monthFilter, setMonthFilter] = useState(
     searchParams.get('startDate') && searchParams.get('endDate')
       ? 'all'
@@ -154,7 +154,10 @@ export function TransactionsPage() {
     const c = searchParams.get('category');
     const t = searchParams.get('type');
     const st = searchParams.get('status');
+    const q = searchParams.get('q');
     const incTransfers = searchParams.get('includeTransfers') === '1';
+
+    setSearch(q ?? '');
 
     if (startDate && endDate) {
       setDateRange({

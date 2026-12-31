@@ -39,3 +39,49 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.55);
 }
+
+/* Futuristic Ask AI button */
+@property --ai-btn-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ai-border-spin {
+  to {
+    --ai-btn-angle: 360deg;
+  }
+}
+
+@keyframes ai-shimmer-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+.ai-copilot-btn-ring {
+  background: linear-gradient(135deg, #6366f1, #8b5cf6, #ec4899, #06b6d4);
+  background: conic-gradient(
+    from var(--ai-btn-angle),
+    #6366f1,
+    #8b5cf6,
+    #ec4899,
+    #06b6d4,
+    #6366f1
+  );
+  animation: ai-border-spin 4s linear infinite;
+}
+
+.group:hover .ai-copilot-btn-shimmer {
+  animation: ai-shimmer-sweep 1.1s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-copilot-btn-ring,
+  .group:hover .ai-copilot-btn-shimmer {
+    animation: none;
+  }
+}
